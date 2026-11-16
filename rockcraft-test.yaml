@@ -1,5 +1,3 @@
-project: dbt-rock
-
 backends:
   craft:
     type: craft

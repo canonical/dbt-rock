@@ -23,7 +23,7 @@ license: Apache-2.0
 source-code: https://github.com/canonical/dbt-rock
 base: bare
 
-build-base: devel
+build-base: ubuntu@26.04
 
 run-user: _daemon_
 
@@ -43,27 +43,22 @@ parts:
       - libgcc-s1_libs
       - openssl_config
       - python3_standard
+      - python3.14-venv_ensurepip
 
-  dbt-core:
+  dbt:
     plugin: python
     source: .
-    python-packages:
-      - dbt-core==1.12.7
     after:
       - python3
-
-  dbt-adapters:
-    plugin: python
-    source: .
     python-packages:
+      - dbt-core==1.12.7
       - dbt-postgres==1.11.0
       - dbt-snowflake==1.12.5
       - dbt-bigquery==1.12.3
       - dbt-redshift==1.11.2
       - dbt-athena==1.11.1
       - dbt-spark==1.11.0
-    after:
-      - python3
-      - dbt-core
-    build-packages:
-      - git
+    stage:
+      - usr/bin/dbt
+      - usr/lib/python3.14/site-packages
+      - usr/lib/python3.14/sitecustomize.py

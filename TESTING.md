@@ -16,6 +16,11 @@ rockcraft test craft:ubuntu-24.04:spread/general/postgres
 `bash tests/integration/run.sh` runs the same pack-and-test sequence and
 forwards any arguments to `rockcraft test` to select a task.
 
+The Spread `craft` backend provisions an LXD virtual machine, so local runs
+require working LXD VM support, networking, and enough storage for the worker
+image. Environments running inside UTM also need nested virtualization enabled;
+otherwise, run the Spread tests on a compatible host or in CI.
+
 The `rock` workflow calls `canonical/rocks-actions`, which packs the rock and
 runs the same Spread tests for pull requests, pushes to `main`, and `v*` tags.
 The `.github/ci.yaml` configuration builds the image with Ubuntu Pro's
@@ -35,7 +40,7 @@ rockcraft pack --pro esm-apps,esm-infra
 ## Layout
 
 ```
-spread.yaml                    # backend + suite: installs docker, loads the rock
+rockcraft-test.yaml            # backend + suite: installs docker, loads the rock
 spread/general/
 ├── smoke/task.yaml            # `dbt --version`: core + all 6 adapters present
 └── postgres/
