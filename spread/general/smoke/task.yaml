@@ -1,0 +1,12 @@
+summary: dbt CLI runs and all official dbt-labs adapters are installed
+
+execute: |
+  docker run --rm --entrypoint dbt "$DBT_IMAGE" --version | tee version.txt
+
+  grep -E "installed: +1\.12\.7" version.txt
+  for adapter in postgres snowflake bigquery redshift athena spark; do
+    grep -E "^ +- $adapter: " version.txt
+  done
+
+restore: |
+  rm -f version.txt

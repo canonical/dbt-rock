@@ -1,0 +1,36 @@
+project: dbt-rock
+
+backends:
+  craft:
+    type: craft
+    systems:
+      - ubuntu-24.04:
+
+suites:
+  spread/general/:
+    summary: General integration tests
+
+    environment:
+      DBT_IMAGE: dbt:test
+
+    prepare: |
+      sudo snap install docker
+
+      # For 'rockcraft.skopeo'
+      sudo snap install --classic rockcraft
+
+      # Wait for docker daemon to come online
+      sudo apt install --yes retry
+      retry --times=10 --delay 2 -- docker images
+      sudo apt remove --yes retry
+
+      # Load the rock into docker
+      sudo rockcraft.skopeo --insecure-policy copy "oci-archive:$CRAFT_ARTIFACT" "docker-daemon:$DBT_IMAGE"
+
+    restore: |
+      docker image rm --force "$DBT_IMAGE"
+
+exclude:
+  - .git
+
+kill-timeout: 1h

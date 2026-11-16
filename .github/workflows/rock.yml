@@ -1,8 +1,9 @@
-name: Rock pipeline
+name: Build, test, and publish rock
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:

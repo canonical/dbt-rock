@@ -13,3 +13,6 @@
 .vscode/
 .idea/
 
+
+# Spread task output
+spread/**/output/

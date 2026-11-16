@@ -1,0 +1,69 @@
+name: dbt
+version: "1.0"
+summary: dbt-core and official dbt-labs adapters OSS v1
+description: |
+  dbt (data build tool) transforms raw warehouse data into trusted data products.
+
+  Write simple SQL select statements, and dbt handles the heavy lifting by creating
+  modular, maintainable data models that power analytics, operations, and AI —
+  replacing the need for complex and fragile transformation code.
+
+  dbt is the industry standard for data transformation, helping teams work faster
+  and produce higher-quality data. As you build in dbt, your project creates
+  structured context — lineage, tests, contracts, metrics, and governance — that
+  explains how your data connects, what it means, and what changes may affect.
+
+  This rock includes dbt-core (v1.12.7) with all official dbt-labs adapters
+  (from dbt-labs/dbt-adapters) for: PostgreSQL, Snowflake, BigQuery, Redshift,
+  Athena, and Spark.
+
+  Perfect for containerized data pipelines, CI/CD workflows, and modern data
+  stack deployments. Read more at https://www.getdbt.com/.
+license: Apache-2.0
+source-code: https://github.com/canonical/dbt-rock
+base: bare
+
+build-base: devel
+
+run-user: _daemon_
+
+platforms:
+  amd64:
+  arm64:
+
+parts:
+  python3:
+    plugin: nil
+    stage-packages:
+      - base-files_base
+      - base-files_release-info
+      - base-files_chisel
+      - ca-certificates_data
+      - libc6_libs
+      - libgcc-s1_libs
+      - openssl_config
+      - python3_standard
+
+  dbt-core:
+    plugin: python
+    source: .
+    python-packages:
+      - dbt-core==1.12.7
+    after:
+      - python3
+
+  dbt-adapters:
+    plugin: python
+    source: .
+    python-packages:
+      - dbt-postgres==1.11.0
+      - dbt-snowflake==1.12.5
+      - dbt-bigquery==1.12.3
+      - dbt-redshift==1.11.2
+      - dbt-athena==1.11.1
+      - dbt-spark==1.11.0
+    after:
+      - python3
+      - dbt-core
+    build-packages:
+      - git

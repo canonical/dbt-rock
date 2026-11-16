@@ -1,0 +1,78 @@
+summary: run a mounted dbt project (seed, run, test, docs) against PostgreSQL
+
+environment:
+  NETWORK: dbt-test
+  PG_CONTAINER: dbt-test-postgres
+  PG_IMAGE: postgres:16
+  PG_PASSWORD: dbt
+
+prepare: |
+  docker network create "$NETWORK"
+
+  # init/*.sql is executed by the postgres entrypoint on first start
+  docker run -d --name "$PG_CONTAINER" \
+    --network "$NETWORK" --network-alias postgres \
+    -e POSTGRES_USER=dbt \
+    -e POSTGRES_PASSWORD="$PG_PASSWORD" \
+    -e POSTGRES_DB=warehouse \
+    -v "$PWD/init":/docker-entrypoint-initdb.d:ro \
+    "$PG_IMAGE"
+
+  # The init phase only listens on a unix socket, so a TCP check succeeds
+  # once init scripts have finished and the final server is accepting.
+  for _ in $(seq 60); do
+    docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U dbt -d warehouse && break
+    sleep 2
+  done
+  docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U dbt -d warehouse
+
+  # The rock runs as a non-root user and the project is mounted read-only,
+  # so dbt writes its target/ and logs/ into this world-writable directory.
+  mkdir -p output
+  chmod 777 output
+
+execute: |
+  dbt() {
+    docker run --rm --network "$NETWORK" \
+      -v "$PWD/shop":/project:ro \
+      -v "$PWD/output":/output \
+      -w /project \
+      -e DBT_PROFILES_DIR=/project \
+      -e DBT_TARGET_PATH=/output/target \
+      -e DBT_LOG_PATH=/output/logs \
+      -e DBT_PG_PASSWORD="$PG_PASSWORD" \
+      --entrypoint dbt "$DBT_IMAGE" "$@"
+  }
+  psql() {
+    docker exec -i "$PG_CONTAINER" psql -U dbt -d warehouse -v ON_ERROR_STOP=1 "$@"
+  }
+
+  # --connection skips the git dependency check; git is not shipped in the rock
+  dbt debug --connection
+  dbt seed
+  dbt run
+  dbt test
+  dbt docs generate
+
+  test -s output/target/manifest.json
+  test -s output/target/catalog.json
+  test -s output/target/index.html
+
+  psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
+    > output/customer_orders.csv
+  diff -u expected/customer_orders.csv output/customer_orders.csv
+
+  # Re-running against existing relations must be idempotent
+  dbt build
+  psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
+    > output/customer_orders.csv
+  diff -u expected/customer_orders.csv output/customer_orders.csv
+
+debug: |
+  docker logs "$PG_CONTAINER" || true
+  cat output/logs/dbt.log || true
+
+restore: |
+  docker rm --force "$PG_CONTAINER" || true
+  docker network rm "$NETWORK" || true
+  rm -rf output

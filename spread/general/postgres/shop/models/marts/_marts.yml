@@ -1,0 +1,13 @@
+version: 2
+
+models:
+  - name: customer_orders
+    description: Order statistics per customer, including customers without orders.
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]
+      - name: total_orders
+        data_tests: [not_null]
+      - name: lifetime_value
+        description: Sum of completed order amounts in dollars.
+        data_tests: [not_null]
