@@ -26,7 +26,8 @@ jobs:
       arch-map: ${{ needs.validate-pr.outputs.arch-map }}
       rockcraft-test: true
     secrets:
-      source-github-token: ${{ secrets.GITHUB_TOKEN }}
+      # OCI Factory embeds this value as URL userinfo, so include the username.
+      source-github-token: x-access-token:${{ secrets.GITHUB_TOKEN }}
     permissions:
       contents: read
 
