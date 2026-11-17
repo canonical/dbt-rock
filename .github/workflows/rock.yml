@@ -9,7 +9,35 @@ on:
   workflow_dispatch:
 
 jobs:
+  validate-pr:
+    if: github.event_name == 'pull_request'
+    uses: canonical/rocks-actions/.github/workflows/Validate.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
+    permissions:
+      contents: read
+
+  build-pr:
+    needs: validate-pr
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@65547158a6378d98d3ce350366a574c594d539b7
+    with:
+      rock-repo: ${{ github.event.pull_request.head.repo.full_name }}
+      rock-repo-commit: ${{ github.event.pull_request.head.sha }}
+      rockfile-directory: "."
+      oci-archive-name: dbt-pr
+      arch-map: ${{ needs.validate-pr.outputs.arch-map }}
+      rockcraft-test: true
+    permissions:
+      contents: read
+
+  test-pr:
+    needs: build-pr
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@f217eb0acc0d0359c4c8afa772a263ca069bb656
+    with:
+      oci-archive-name: dbt-pr
+    permissions:
+      contents: read
+
   rock:
+    if: github.event_name != 'pull_request'
     uses: canonical/rocks-actions/.github/workflows/Rock.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
     secrets: inherit
     permissions:

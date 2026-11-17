@@ -21,15 +21,22 @@ require working LXD VM support, networking, and enough storage for the worker
 image. Environments running inside UTM also need nested virtualization enabled;
 otherwise, run the Spread tests on a compatible host or in CI.
 
-The `rock` workflow calls `canonical/rocks-actions`, which packs the rock and
-runs the same Spread tests for pull requests, pushes to `main`, and `v*` tags.
+For pull requests targeting `main`, the `rock` workflow validates the CI
+configuration, packs a non-Pro rock, runs the Spread tests, and runs Canonical's
+image tests. It does not need Ubuntu Pro secrets or publish the image.
+
+Pushes to `main`, `v*` tags, and manual runs use `canonical/rocks-actions`.
 The `.github/ci.yaml` configuration builds the image with Ubuntu Pro's
 `esm-apps` and `esm-infra` services and enables GHCR upload and CVE scanning.
 Canonical's action skips GHCR publishing for Pro-enabled images in public
 repositories. Configure these GitHub Actions repository secrets:
 `UBUNTU_PRO_TOKEN` and `UBUNTU_PRO_ARTIFACT_PASSPHRASE`. The passphrase protects
 the Pro-enabled build artifact and must be retained for consumers that need to
-decrypt it.
+decrypt it. Until these secrets are configured, non-PR builds will fail.
+
+The pinned `rocks-actions` version detects Spread tests via `spread.yaml`;
+this repository uses `rockcraft-test.yaml`, so its non-PR pipeline does not
+currently run the Spread suite.
 
 For a local Pro-enabled build, use:
 

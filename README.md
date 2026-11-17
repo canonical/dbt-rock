@@ -19,14 +19,12 @@ through Renovate pull requests.
 
 ## CI/CD
 
-GitHub Actions runs the Canonical Rock pipeline on pushes to `main`, pull
-requests targeting `main`, and `v*` tags. It builds and tests the rock.
-Non-Pro images publish to GHCR; Canonical does not publish Pro-enabled images
-to GHCR for public repositories. Reposcan scans the source and workflows;
+GitHub Actions builds and tests a non-Pro rock for pull requests targeting
+`main`, without publishing it. Pushes to
+`main`, `v*` tags, and manual runs use the Canonical Rock pipeline to build
+Ubuntu Pro images; these runs require the Pro secrets described in
+[TESTING.md](TESTING.md). Canonical does not publish Pro-enabled images to
+GHCR for public repositories. Reposcan scans the source and workflows;
 Canonical's SBOM action submits the source archive for SBOM generation on
 published GitHub releases. Configure the SBOM repository variables described
 in [TESTING.md](TESTING.md) before publishing a release.
-
-The rock pipeline also builds Pro-enabled variants with `esm-apps` and
-`esm-infra`; configure the required Pro secrets described in
-[TESTING.md](TESTING.md).
