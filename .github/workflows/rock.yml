@@ -25,6 +25,8 @@ jobs:
       oci-archive-name: dbt-pr
       arch-map: ${{ needs.validate-pr.outputs.arch-map }}
       rockcraft-test: true
+    secrets:
+      source-github-token: ${{ secrets.GITHUB_TOKEN }}
     permissions:
       contents: read
 
