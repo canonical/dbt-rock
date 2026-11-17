@@ -6,9 +6,32 @@ on:
     - cron: "0 1 * * *"
 
 jobs:
+  check-recipe:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      exists: ${{ steps.recipe.outputs.exists }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check for rock recipe
+        id: recipe
+        run: |
+          if [ -f rockcraft.yaml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No rockcraft.yaml found; no released image can be scanned."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
   security:
+    needs: check-recipe
+    if: needs.check-recipe.outputs.exists == 'true'
     uses: canonical/rocks-actions/.github/workflows/Security.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
-    secrets: inherit
     permissions:
       contents: read
       packages: read

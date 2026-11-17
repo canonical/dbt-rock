@@ -23,7 +23,7 @@ jobs:
       rock-repo-commit: ${{ github.event.pull_request.head.sha }}
       rockfile-directory: "."
       oci-archive-name: dbt-pr
-      arch-map: ${{ needs.validate-pr.outputs.arch-map }}
+      arch-map: '{"amd64":["ubuntu-26.04"],"arm64":["ubuntu-26.04-arm"]}'
       rockcraft-test: true
     secrets:
       # OCI Factory embeds this value as URL userinfo, so include the username.
@@ -39,10 +39,90 @@ jobs:
     permissions:
       contents: read
 
-  rock:
+  validate-release:
     if: github.event_name != 'pull_request'
-    uses: canonical/rocks-actions/.github/workflows/Rock.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
-    secrets: inherit
+    uses: canonical/rocks-actions/.github/workflows/Validate.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
     permissions:
       contents: read
+
+  check-release-config:
+    needs: validate-release
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check release configuration
+        env:
+          BUILD_MATRIX: ${{ needs.validate-release.outputs.build-matrix }}
+          UPLOAD_MATRIX: ${{ needs.validate-release.outputs.upload-matrix }}
+        run: |
+          if ! jq -e '.include | length > 0' <<< "$BUILD_MATRIX" >/dev/null; then
+            echo "::error::Release configuration has no images to build."
+            exit 1
+          fi
+          if ! jq -e 'all(.include[]; .["pro-services"] != "" and .["pro-token"] == "UBUNTU_PRO_TOKEN" and .["pro-artifact-passphrase"] == "UBUNTU_PRO_ARTIFACT_PASSPHRASE")' <<< "$BUILD_MATRIX" >/dev/null; then
+            echo "::error::Release images must use the configured Ubuntu Pro secrets."
+            exit 1
+          fi
+          if ! jq -e '.include | length == 0' <<< "$UPLOAD_MATRIX" >/dev/null; then
+            echo "::error::Additional registries require explicit upload credentials in this workflow."
+            exit 1
+          fi
+
+  build-release:
+    needs: [validate-release, check-release-config]
+    strategy:
+      matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@65547158a6378d98d3ce350366a574c594d539b7
+    with:
+      rock-repo: ${{ github.repository }}
+      rock-repo-commit: ${{ github.sha }}
+      rockfile-directory: ${{ matrix.directory }}
+      oci-archive-name: ${{ matrix.artifact-name }}
+      arch-map: ${{ needs.validate-release.outputs.arch-map }}
+      rockcraft-test: ${{ matrix.run-tests }}
+      pro-services: ${{ matrix.pro-services }}
+    secrets:
+      source-github-token: x-access-token:${{ secrets.GITHUB_TOKEN }}
+      pro-token: ${{ secrets.UBUNTU_PRO_TOKEN }}
+      pro-artifact-passphrase: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
+    permissions:
+      contents: read
+
+  test-release:
+    needs: [validate-release, build-release]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@f217eb0acc0d0359c4c8afa772a263ca069bb656
+    with:
+      oci-archive-name: ${{ matrix.artifact-name }}
+    secrets:
+      pro-artifact-passphrase: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
+    permissions:
+      contents: read
+
+  upload-release:
+    needs: [validate-release, test-release]
+    if: needs.validate-release.outputs.ghcr-upload == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
+    permissions:
       packages: write
+    steps:
+      - name: Check public Pro image
+        if: github.event.repository.visibility == 'public' && matrix.pro-services != ''
+        run: echo "::warning::Uploading Pro enabled rocks to GHCR is not allowed for public repositories."
+
+      - name: Upload rock to GHCR
+        if: github.event.repository.visibility != 'public' || matrix.pro-services == ''
+        uses: canonical/oci-factory/.github/actions/upload-rock@f217eb0acc0d0359c4c8afa772a263ca069bb656
+        with:
+          artifact_name: ${{ matrix.artifact-name }}
+          tags: ${{ matrix.tag }}
+          name: ${{ matrix.name }}
+          registry: ghcr.io/${{ github.repository }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+          decrypt-passphrase: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}

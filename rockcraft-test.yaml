@@ -2,7 +2,7 @@ backends:
   craft:
     type: craft
     systems:
-      - ubuntu-24.04:
+      - ubuntu-26.04:
 
 suites:
   spread/general/:
@@ -12,10 +12,14 @@ suites:
       DBT_IMAGE: dbt:test
 
     prepare: |
-      sudo snap install docker
+      if ! command -v docker >/dev/null; then
+        sudo snap install docker
+      fi
 
       # For 'rockcraft.skopeo'
-      sudo snap install --classic rockcraft
+      if ! command -v rockcraft.skopeo >/dev/null; then
+        sudo snap install --classic rockcraft
+      fi
 
       # Wait for docker daemon to come online
       sudo apt install --yes retry
