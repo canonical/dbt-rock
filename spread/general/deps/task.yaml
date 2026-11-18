@@ -1,0 +1,100 @@
+summary: install git-sourced packages over HTTPS and SSH with `dbt deps` and parse a project using them
+
+prepare: |
+  # dbt deps writes dbt_packages/ and package-lock.yml into the project, and
+  # the rock's non-root user generates the SSH key, so use writable copies.
+  mkdir -p output/ssh
+  cp -r project output/project
+  chmod -R a+rwX output
+  docker network create dbt-git
+
+execute: |
+  set -euo pipefail
+  . "$PROJECT_PATH/spread/lib/logging.sh"
+
+  # The rock has no shell, so git cannot run GIT_SSH_COMMAND; configure ssh
+  # through a mounted ssh_config.d file instead.
+  ssh_config() {
+    printf 'Host gitserver\n  IdentityFile /ssh/client\n  UserKnownHostsFile /ssh/%s\n  StrictHostKeyChecking yes\n  BatchMode yes\n' "$1"
+  }
+
+  rock_git() {
+    local config="$1"
+    shift
+    docker run --rm --network dbt-git \
+      -v "$PWD/output/ssh":/ssh:ro \
+      -v "$PWD/output/ssh/$config":/etc/ssh/ssh_config.d/dbt.conf:ro \
+      --entrypoint git "$DBT_IMAGE" "$@"
+  }
+
+  dbt() {
+    docker run --rm --network dbt-git \
+      -v "$PWD/output/project":/project \
+      -v "$PWD/output":/output \
+      -v "$PWD/output/ssh":/ssh:ro \
+      -v "$PWD/output/ssh/good.conf":/etc/ssh/ssh_config.d/dbt.conf:ro \
+      -w /project \
+      -e DBT_PROFILES_DIR=/project \
+      -e DBT_TARGET_PATH=/output/target \
+      -e DBT_LOG_PATH=/output/logs \
+      --entrypoint dbt "$DBT_IMAGE" --warn-error --no-use-colors --no-partial-parse "$@"
+  }
+
+  # The rock's own ssh-keygen creates the client key, owned by the rock user.
+  for key in client unrelated; do
+    run_logged docker run --rm --network none -v "$PWD/output/ssh":/ssh \
+      --entrypoint ssh-keygen "$DBT_IMAGE" -q -t ed25519 -N '' -C dbt-rock-ci -f "/ssh/$key"
+  done
+  run_logged docker run --rm --network none --entrypoint ssh "$DBT_IMAGE" -V
+
+  docker run -d --name dbt-gitserver --network dbt-git --network-alias gitserver \
+    -v "$PWD/gitserver.sh":/gitserver.sh:ro \
+    -v "$PWD/ssh_pkg":/package:ro \
+    -v "$PWD/output/ssh/client.pub":/keys/client.pub:ro \
+    ubuntu:24.04 /gitserver.sh
+  for _ in $(seq 180); do
+    if docker logs dbt-gitserver 2>&1 | grep -q "Server listening"; then break; fi
+    if [ "$(docker inspect -f '{{.State.Running}}' dbt-gitserver)" != true ]; then break; fi
+    sleep 1
+  done
+  docker logs dbt-gitserver 2>&1 | grep "Server listening"
+  host_key=$(docker exec dbt-gitserver cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)
+  printf 'gitserver %s\n' "$host_key" > output/ssh/known_hosts
+  printf 'gitserver %s\n' "$(cut -d' ' -f1,2 output/ssh/unrelated.pub)" > output/ssh/wrong_known_hosts
+  ssh_config known_hosts > output/ssh/good.conf
+  ssh_config wrong_known_hosts > output/ssh/wrong.conf
+  cat output/ssh/good.conf
+
+  # Host keys are verified strictly: a mismatching known_hosts must fail.
+  if run_logged rock_git wrong.conf ls-remote git@gitserver:ssh_pkg.git; then
+    echo "git over SSH accepted an unknown host key" >&2
+    exit 1
+  fi
+  grep -F "Host key verification failed" output/commands.log
+  run_logged rock_git good.conf ls-remote --tags git@gitserver:ssh_pkg.git
+  grep -E "refs/tags/v1\.0\.0$" output/commands.log
+
+  run_logged dbt deps
+  run_logged dbt parse
+  run_logged python3 verify.py
+
+  # A fresh install from package-lock.yml must resolve to the same commits.
+  cp output/project/package-lock.yml output/package-lock.first.yml
+  rm -rf output/project/dbt_packages
+  run_logged dbt deps
+  run_logged diff -u output/package-lock.first.yml output/project/package-lock.yml
+  run_logged dbt parse
+  run_logged python3 verify.py
+  touch output/passed
+
+debug: |
+  if [ -f output/commands.log ]; then cat output/commands.log; fi
+  if [ -f output/logs/dbt.log ]; then tail -n 200 output/logs/dbt.log; fi
+  docker logs dbt-gitserver 2>&1 | tail -n 100 || true
+
+restore: |
+  docker logs dbt-gitserver > output/gitserver.log 2>&1 || true
+  docker rm -f dbt-gitserver || true
+  docker network rm dbt-git || true
+  python3 "$PROJECT_PATH/spread/lib/report.py" "$SPREAD_TASK" output
+  rm -rf output

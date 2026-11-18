@@ -26,6 +26,43 @@ rock repositories, because `canonical/rocks-actions` only enables tests for
 images that have a `spread.yaml`. Rockcraft warns that this file name is
 deprecated in favour of `rockcraft-test.yaml`.
 
+## Test output and troubleshooting
+
+Open the workflow run's **Summary** and find the **dbt integration** sections
+for each architecture's build job. Each task records its pass/fail state,
+command output (including warnings and expected negative tests), and exit
+statuses. Expand the diagnostic files for dbt debug logs, PostgreSQL server
+logs, and per-stage `run_results` snapshots. This includes successful runs:
+Spread's normal build-step log only shows task progress unless a task fails.
+
+The standard Rockcraft CI backend runs on localhost. The suite passes the
+host's `GITHUB_STEP_SUMMARY` path to the worker, and task restore scripts append
+reports before deleting their output. No extra build or custom integration
+workflow is needed. Reports are size-bounded to fit GitHub's 1 MiB per-step
+summary limit; truncated logs are labelled. dbt warnings fail the PostgreSQL
+and offline parsing tasks via `--warn-error`. Expected invalid-command,
+authentication, and data-test failures are checked explicitly and do not mean
+the task failed.
+
+On an unexpected failure, Spread also prints captured command output and runs
+the task's debug script. To inspect the worker interactively:
+
+```bash
+rockcraft test --debug craft:ubuntu-26.04:spread/general/postgres
+# In the task shell:
+cat output/commands.log
+tail -n 200 output/logs/dbt.log
+```
+
+An allocation failure before task preparation cannot produce task diagnostics;
+use the build-step log in that case. Local VM runs have no GitHub job summary.
+The host-side reporting and result-verification regression tests can also run
+without Docker:
+
+```bash
+python3 -m unittest discover -s tests/integration -p 'test_*.py' -v
+```
+
 ## CI/CD
 
 CI runs the Spread suite while packing the rock, through the `rockcraft-test`
@@ -108,10 +145,14 @@ rockcraft pack --pro esm-apps,esm-infra
 
 ```
 spread.yaml                    # backend + suite: installs docker, loads the rock
+spread/lib/                    # command logging and bounded job-summary reports
 spread/general/
-├── smoke/task.yaml            # `dbt --version`: core + all 6 adapters present
+├── smoke/                     # CLI, package pins, plugin loading, TLS, git, non-root user
+├── adapters/                  # network-disabled parsing with 5 adapters
+├── deps/                      # `dbt deps` installs git packages over HTTPS and SSH
 └── postgres/
     ├── task.yaml              # starts PostgreSQL, runs dbt in the rock, checks results
+    ├── verify.py              # asserts actual dbt execution sets and result statuses
     ├── init/01-raw-data.sql   # source tables (raw.customers, raw.orders)
     ├── shop/                  # dbt project, mounted read-only into the rock
     │   ├── dbt_project.yml
@@ -134,17 +175,141 @@ local or CI test environment.
 2. Runs the rock with `shop/` mounted read-only. dbt writes `target/` and
    `logs/` to a writable `output/` directory, because the rock runs as a
    non-root user.
-3. Runs `dbt debug --connection`, `seed`, `run`, `test` and `docs generate`.
-4. Exports `analytics.customer_orders` as CSV and diffs it against
+3. Runs `dbt debug` (including its git check), `seed`, `run`, `test` and
+   `docs generate`.
+4. Verifies that `run_results.json` contains exactly the expected executed
+   seeds, models and tests, with no skipped, missing or failed nodes. Checks
+   catalog relations and columns, and generated HTML documentation.
+5. Rejects an incorrect PostgreSQL password, checking both dbt's exit status
+   and the authentication error.
+6. Exports `analytics.customer_orders` as CSV and diffs it against
    `expected/customer_orders.csv`.
-5. Runs `dbt build` again to check that re-running is idempotent, then diffs
-   again.
+7. Runs `dbt build` again to check that re-running is idempotent, then diffs
+   again. Introduces an invalid order status and requires the relationship
+   test to fail for exactly that row before restoring it.
+8. Adds a completed order for a customer who previously had none, rebuilds,
+   and asserts the updated revenue and order count. Removes the order,
+   runs `dbt build --full-refresh`, and compares the original CSV again.
 
 To change the scenario, edit the SQL/dbt files and update the expected CSV.
 Nothing is generated at test time.
 
-`dbt debug` uses `--connection` because `git` is not shipped in the rock, so
-the full dependency check (and git-sourced `dbt deps` packages) is unavailable.
+## The deps task
+
+Copies a small project to a writable directory, then runs `dbt deps` to clone
+two packages with the rock's git:
+
+- `dbt-labs/dbt-utils` at a pinned tag over HTTPS from GitHub;
+- `ssh_pkg` (in `deps/ssh_pkg/`) over SSH, as `git@gitserver:ssh_pkg.git`, from
+  a disposable `ubuntu:24.04` container started by `gitserver.sh`. That
+  container serves the package from a bare repository through `git-shell`.
+
+The rock's own `ssh-keygen` creates the client key, so the key belongs to the
+rock's user. Before `dbt deps`, the task checks that `git ls-remote` over SSH
+fails with "Host key verification failed" when `known_hosts` holds the wrong
+key, and then lists the `v1.0.0` tag with the correct one. The key,
+`known_hosts`, `StrictHostKeyChecking yes` and `BatchMode yes` are set in a file
+mounted at `/etc/ssh/ssh_config.d/dbt.conf`.
+
+The task parses the project and checks that both packages are pinned to commits
+in `package-lock.yml` and that their macros and the dbt-utils generic test are
+used. It then removes the installed packages and reinstalls them from
+`package-lock.yml`, which must not change. The SSH server's log is added to the
+job summary. This task needs network access to GitHub, the Ubuntu archive and
+Docker Hub.
+
+## Other adapter coverage and runtime dependencies
+
+The smoke task checks the exact package versions pinned in `rockcraft.yaml`,
+loads all six adapter plugins and their bundled macro directories, verifies
+the runtime is non-root, and checks Python's TLS trust store. It also checks
+CLI help and the exit status for an invalid command. Command pipelines preserve
+dbt failures rather than hiding them behind `tee`.
+
+The adapters task runs a read-only miniature project through
+`dbt parse --no-partial-parse` for all six adapters, with Docker networking
+disabled and dummy profile values. It verifies the manifest's adapter type,
+model dependency graph, data tests and adapter macros. This exercises profile
+validation and parsing, **not database connections or query execution**.
+
+The same task also runs `dbt debug --connection` for Spark's `thrift` and
+`odbc` methods without a server. Each must fail inside the client library: the
+thrift target with a `TTransportException`, and the odbc target with
+unixODBC's `Can't open lib` error for the missing vendor driver. dbt-spark
+reports "additional dependencies" when PyHive or pyodbc cannot be imported, so
+that message fails the task.
+
+| Adapter | Current coverage | Further end-to-end testing |
+|---------|------------------|----------------------------|
+| PostgreSQL | Full local database scenario | More PostgreSQL versions and incremental-model scenarios |
+| Snowflake | Plugin loading and offline parse | Dedicated account/warehouse and restricted CI credentials |
+| BigQuery | Plugin loading and offline parse | Dedicated GCP project/dataset and restricted CI credentials |
+| Redshift | Plugin loading and offline parse | Dedicated Redshift service; PostgreSQL is not a substitute for its SQL semantics |
+| Athena | Plugin loading and offline parse | AWS Athena, Glue and S3 resources with restricted CI credentials |
+| Spark | Offline parse; thrift and odbc client paths reach the network/driver layer | A local Spark Thrift server can run without cloud credentials; verify server-image support on both architectures |
+
+dbt-spark is installed with the `PyHive` and `odbc` extras, so the `thrift`,
+`http` and `odbc` methods are available. The smoke task checks that dbt-spark
+imported PyHive, thrift, thrift-sasl and pyodbc, and prints the unixODBC
+configuration (`odbcinst -j`). The rock ships the unixODBC driver manager
+(`libodbc`, `libodbcinst`, `isql`, `iusql`, `odbcinst`) and an empty
+`/etc/odbcinst.ini`, but **no vendor ODBC driver**: the Databricks/Simba Spark
+driver cannot be redistributed. Provide it in a derived image, or mount it and
+point the profile's `driver` at its library path; register DSNs by mounting
+`/etc/odbc.ini` and `/etc/odbcinst.ini` or by setting `ODBCSYSINI`/`ODBCINI`.
+The vendor driver may need extra shared libraries (`ldd` shows them). Among the
+bundled adapters only dbt-spark's `odbc` method uses ODBC; the others use native
+Python drivers. The `session` method (PySpark and a JVM) is not included.
+Any cloud integration jobs should be opt-in, use isolated disposable resources,
+and obtain credentials only on trusted refs, never on fork pull requests.
+
+The rock includes `git` with HTTPS support and the OpenSSH client, so
+`dbt deps` can install packages from git URLs as well as from the dbt package
+hub. Private repositories work over HTTPS with a token in the URL, for example
+from an environment variable
+(`https://{{ env_var('DBT_ENV_SECRET_GIT_TOKEN') }}@github.com/...`), or over
+SSH (`git@github.com:org/repo.git`). The rock has no shell, and git runs
+`GIT_SSH_COMMAND` and `core.sshCommand` through `/bin/sh`, so those settings
+fail with `cannot exec 'ssh ...'`. Configure SSH with a mounted
+`/etc/ssh/ssh_config.d/*.conf` file instead. Mount a `known_hosts` file and a
+deploy key. ssh rejects keys that others can read, so the key file must be mode
+600 and owned by the rock's `_daemon_` user (UID 584792), for example a copy
+prepared with `sudo chown 584792 deploy_key && chmod 600 deploy_key`:
+
+```bash
+cat > dbt-ssh.conf <<'CONF'
+Host github.com
+  IdentityFile /ssh/id
+  UserKnownHostsFile /ssh/known_hosts
+  StrictHostKeyChecking yes
+  BatchMode yes
+CONF
+docker run --rm \
+  -v "$PWD":/project -w /project \
+  -v "$PWD/dbt-ssh.conf":/etc/ssh/ssh_config.d/dbt.conf:ro \
+  -v "$PWD/deploy_key":/ssh/id:ro -v "$PWD/known_hosts":/ssh/known_hosts:ro \
+  --entrypoint dbt dbt:latest deps
+```
+
+Alternatively, forward an agent socket and set `SSH_AUTH_SOCK`. Get the host
+keys from a trusted source (for GitHub, its published SSH key fingerprints)
+rather than accepting whatever `ssh-keyscan` returns.
+
+The image includes Python, libc, libgcc, libstdc++, OpenSSL configuration, CA
+certificates and libpq. dbt-postgres (also used by dbt-redshift) depends on
+`psycopg2-binary`, whose wheel bundles its own libpq and OpenSSL. Following
+[dbt's guidance for production](https://docs.getdbt.com/docs/local/connect-data-platform/postgres-setup#psycopg2-vs-psycopg2-binary),
+the build uninstalls it and compiles `psycopg2` at the same version against
+Ubuntu's libpq (`libpq-dev` at build time, `libpq5` at runtime), so security
+fixes come from Ubuntu. Package metadata still lists the `psycopg2-binary`
+requirement, which `pip check` reports as missing; dbt does not check it. The
+smoke task fails if `psycopg2-binary` is installed or if `psycopg2` loads any
+libpq other than `/usr/lib/<triplet>/libpq.so.5`. Other wheels supply some
+native dependencies;
+the import and PostgreSQL connection checks validate the currently pinned
+versions, not every authentication method. pyodbc 5.2 and thrift 0.22 have no
+Python 3.14 wheels, so the build compiles them (pyodbc against `unixodbc-dev`). Spark
+Kerberos authentication may need Kerberos/SASL libraries that are not included.
 
 ## Supply-chain workflows
 

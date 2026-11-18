@@ -1,0 +1,11 @@
+version: 2
+
+models:
+  - name: base
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: derived
+    columns:
+      - name: id
+        data_tests: [not_null]

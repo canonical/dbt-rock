@@ -1,0 +1,120 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[2]
+report = runpy.run_path(str(ROOT / "spread/lib/report.py"))["report"]
+VERIFY = ROOT / "spread/general/postgres/verify.py"
+
+
+class ReportingTests(unittest.TestCase):
+    def render(self, files):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "output"
+            output.mkdir()
+            for name, content in files.items():
+                (output / name).write_text(content)
+            summary = root / "summary.md"
+            with patch.dict(os.environ, TEST_SUMMARY_PATH=str(summary)):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    report("sample-task", output)
+            return summary.read_text()
+
+    def test_passing_output_is_visible_and_escaped(self):
+        summary = self.render({"passed": "", "commands.log": "warning: <sample>&"})
+        self.assertIn("sample-task - PASS", summary)
+        self.assertIn("warning: &lt;sample&gt;&amp;", summary)
+
+    def test_failure_retains_output_without_pass_marker(self):
+        summary = self.render({"commands.log": "database connection failed"})
+        self.assertIn("FAIL (or incomplete)", summary)
+        self.assertIn("database connection failed", summary)
+
+    def test_prepare_failure_without_logs_is_explicit(self):
+        self.assertIn("No logs were produced", self.render({}))
+
+    def test_large_debug_output_stays_bounded(self):
+        summary = self.render(
+            {f"debug-{i}.log": "<warning>" * 100_000 for i in range(40)}
+        )
+        self.assertLess(len(summary.encode()), 250_000)
+        self.assertIn("truncated", summary)
+        self.assertIn("Remaining diagnostic files omitted", summary)
+
+    def test_unwritable_summary_does_not_silently_succeed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, TEST_SUMMARY_PATH=directory):
+                with self.assertRaises(IsADirectoryError):
+                    report("sample-task", Path(directory))
+
+    def test_logged_command_preserves_exit_code_through_tee(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "output").mkdir()
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    '. "$1"; run_logged bash -c "echo broken; exit 7"',
+                    "test",
+                    str(ROOT / "spread/lib/logging.sh"),
+                ],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 7)
+            self.assertIn("broken", Path(directory, "output/commands.log").read_text())
+
+
+class ResultVerificationTests(unittest.TestCase):
+    def verify(self, results):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory, "output/target")
+            target.mkdir(parents=True)
+            target.joinpath("manifest.json").write_text(
+                json.dumps(
+                    {
+                        "metadata": {"adapter_type": "postgres"},
+                        "nodes": {"model.shop.example": {"resource_type": "model"}},
+                    }
+                )
+            )
+            target.joinpath("run_results.json").write_text(
+                json.dumps({"results": results})
+            )
+            return subprocess.run(
+                ["python3", str(VERIFY), "run", "model"],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_successful_expected_node(self):
+        result = self.verify([{"unique_id": "model.shop.example", "status": "success"}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_empty_skipped_failed_or_duplicate_results_are_rejected(self):
+        for results in (
+            [],
+            [{"unique_id": "model.shop.example", "status": "skipped"}],
+            [{"unique_id": "model.shop.example", "status": "error"}],
+            [{"unique_id": "model.shop.example", "status": "success"}] * 2,
+            [{"unique_id": "model.shop.unexpected", "status": "success"}],
+        ):
+            with self.subTest(results=results):
+                self.assertNotEqual(self.verify(results).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

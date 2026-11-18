@@ -1,0 +1,59 @@
+adapter_contract:
+  outputs:
+    postgres:
+      type: postgres
+      host: localhost
+      port: 5432
+      user: unused
+      password: unused
+      dbname: warehouse
+      schema: analytics
+      threads: 1
+    snowflake:
+      type: snowflake
+      account: unused
+      user: unused
+      password: unused
+      database: warehouse
+      schema: analytics
+      warehouse: unused
+      threads: 1
+    bigquery:
+      type: bigquery
+      method: oauth
+      project: unused-project
+      dataset: analytics
+      threads: 1
+    redshift:
+      type: redshift
+      host: localhost
+      port: 5439
+      user: unused
+      password: unused
+      dbname: warehouse
+      schema: analytics
+      threads: 1
+    athena:
+      type: athena
+      database: awsdatacatalog
+      schema: analytics
+      region_name: us-east-1
+      s3_staging_dir: s3://unused-ci-bucket/staging/
+      threads: 1
+    spark:
+      type: spark
+      method: thrift
+      host: localhost
+      port: 10000
+      schema: analytics
+      threads: 1
+    spark_odbc:
+      type: spark
+      method: odbc
+      driver: /opt/missing/libsparkodbc_sb64.so
+      host: localhost
+      port: 443
+      token: unused
+      endpoint: unused
+      schema: analytics
+      threads: 1

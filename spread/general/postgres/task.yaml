@@ -7,6 +7,9 @@ environment:
   PG_PASSWORD: dbt
 
 prepare: |
+  # The rock's non-root user must be able to write target/ and logs/.
+  mkdir -p output
+  chmod 777 output
   docker network create "$NETWORK"
 
   # init/*.sql is executed by the postgres entrypoint on first start
@@ -26,12 +29,10 @@ prepare: |
   done
   docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U dbt -d warehouse
 
-  # The rock runs as a non-root user and the project is mounted read-only,
-  # so dbt writes its target/ and logs/ into this world-writable directory.
-  mkdir -p output
-  chmod 777 output
-
 execute: |
+  set -euo pipefail
+  . "$PROJECT_PATH/spread/lib/logging.sh"
+
   dbt() {
     docker run --rm --network "$NETWORK" \
       -v "$PWD/shop":/project:ro \
@@ -40,39 +41,80 @@ execute: |
       -e DBT_PROFILES_DIR=/project \
       -e DBT_TARGET_PATH=/output/target \
       -e DBT_LOG_PATH=/output/logs \
-      -e DBT_PG_PASSWORD="$PG_PASSWORD" \
-      --entrypoint dbt "$DBT_IMAGE" "$@"
+      -e DBT_PG_PASSWORD="${DBT_TEST_PASSWORD:-$PG_PASSWORD}" \
+      --entrypoint dbt "$DBT_IMAGE" --warn-error --no-use-colors --no-partial-parse "$@"
   }
   psql() {
     docker exec -i "$PG_CONTAINER" psql -U dbt -d warehouse -v ON_ERROR_STOP=1 "$@"
   }
 
-  # --connection skips the git dependency check; git is not shipped in the rock
-  dbt debug --connection
-  dbt seed
-  dbt run
-  dbt test
-  dbt docs generate
+  # Full debug checks the project, profile, git dependency and connection.
+  run_logged dbt debug
+  grep -E "git \[OK found\]" output/commands.log
+  run_logged dbt seed
+  run_logged python3 verify.py seed seed
+  run_logged dbt run
+  run_logged python3 verify.py run model
+  run_logged dbt test
+  run_logged python3 verify.py test test
+  run_logged dbt docs generate
+  run_logged python3 verify.py docs
 
-  test -s output/target/manifest.json
-  test -s output/target/catalog.json
-  test -s output/target/index.html
+  if DBT_TEST_PASSWORD=incorrect run_logged dbt debug --connection; then
+    echo "dbt unexpectedly connected with an invalid password." >&2
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+  grep -F "password authentication failed" output/commands.log
 
   psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
     > output/customer_orders.csv
-  diff -u expected/customer_orders.csv output/customer_orders.csv
+  run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
 
   # Re-running against existing relations must be idempotent
-  dbt build
+  run_logged dbt build
+  run_logged python3 verify.py build seed model test
   psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
     > output/customer_orders.csv
-  diff -u expected/customer_orders.csv output/customer_orders.csv
+  run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
+
+  # A broken source relationship must cause dbt (not only our CSV check) to fail.
+  run_logged psql -c "UPDATE raw.orders SET status = 'unknown' WHERE id = 6"
+  if run_logged dbt test --select stg_orders; then
+    echo "dbt tests unexpectedly accepted an invalid order status." >&2
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+  run_logged python3 verify.py negative-data test
+  run_logged psql -c "UPDATE raw.orders SET status = 'cancelled' WHERE id = 6"
+
+  run_logged psql -c "INSERT INTO raw.orders VALUES (7, 4, '2024-04-04', 'completed', 2500)"
+  run_logged dbt build
+  run_logged python3 verify.py updated-build seed model test
+  test "$(psql -Atc "SELECT lifetime_value || ',' || total_orders FROM analytics.customer_orders WHERE customer_id = 4")" = "25.00,1"
+  run_logged psql -c "DELETE FROM raw.orders WHERE id = 7"
+  run_logged dbt build --full-refresh
+  run_logged python3 verify.py full-refresh seed model test
+  psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
+    > output/customer_orders.csv
+  run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
+  touch output/passed
 
 debug: |
-  docker logs "$PG_CONTAINER" || true
-  cat output/logs/dbt.log || true
+  if ! docker logs "$PG_CONTAINER"; then echo "PostgreSQL container logs unavailable."; fi
+  if [ -f output/commands.log ]; then cat output/commands.log; fi
+  if [ -f output/logs/dbt.log ]; then tail -n 200 output/logs/dbt.log; fi
 
 restore: |
-  docker rm --force "$PG_CONTAINER" || true
-  docker network rm "$NETWORK" || true
+  mkdir -p output
+  if docker container inspect "$PG_CONTAINER" >/dev/null 2>&1; then
+    docker logs "$PG_CONTAINER" > output/postgres.log 2>&1
+    docker rm --force "$PG_CONTAINER"
+  fi
+  python3 "$PROJECT_PATH/spread/lib/report.py" "$SPREAD_TASK" output
+  if docker network inspect "$NETWORK" >/dev/null 2>&1; then
+    docker network rm "$NETWORK"
+  fi
   rm -rf output
