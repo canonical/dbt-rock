@@ -1,5 +1,5 @@
 name: dbt
-version: "1.0"
+version: "1.0-dev1"
 summary: dbt-core and official dbt-labs adapters OSS v1
 description: |
   dbt (data build tool) transforms raw warehouse data into trusted data products.
@@ -106,10 +106,10 @@ parts:
       - dbt-core==1.12.7
       - dbt-postgres==1.11.0
       - dbt-snowflake==1.12.5
-      - dbt-bigquery==1.12.3
+      - dbt-bigquery==1.12.4
       - dbt-redshift==1.11.2
-      - dbt-athena==1.11.1
-      - dbt-spark[PyHive,odbc]==1.11.0
+      - dbt-athena==1.11.2
+      - dbt-spark[PyHive,odbc]==1.11.1
     # dbt-postgres depends on psycopg2-binary, which bundles its own libpq and
     # OpenSSL. As dbt recommends for production, replace it with psycopg2 of
     # the same version built from source against the system libpq.
