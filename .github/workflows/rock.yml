@@ -8,6 +8,8 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   validate-pr:
     if: github.event_name == 'pull_request'
@@ -23,7 +25,10 @@ jobs:
       rock-repo-commit: ${{ github.event.pull_request.head.sha }}
       rockfile-directory: "."
       oci-archive-name: dbt-pr
-      arch-map: '{"amd64":["ubuntu-26.04"],"arm64":["ubuntu-26.04-arm"]}'
+      # The rock still builds on its ubuntu@26.04 base inside LXD. Ubuntu 26.04
+      # runners use sudo-rs, which drops CI when craft-actions runs rockcraft,
+      # so Spread cannot allocate its localhost test worker there.
+      arch-map: '{"amd64":["ubuntu-24.04"],"arm64":["ubuntu-24.04-arm"]}'
       rockcraft-test: true
     secrets:
       # OCI Factory embeds this value as URL userinfo, so include the username.
@@ -40,7 +45,10 @@ jobs:
       contents: read
 
   validate-release:
-    if: github.event_name != 'pull_request'
+    # Only reviewed code is released: manual runs on other branches do nothing.
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     uses: canonical/rocks-actions/.github/workflows/Validate.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
     permissions:
       contents: read
@@ -78,7 +86,9 @@ jobs:
       rock-repo-commit: ${{ github.sha }}
       rockfile-directory: ${{ matrix.directory }}
       oci-archive-name: ${{ matrix.artifact-name }}
-      arch-map: ${{ needs.validate-release.outputs.arch-map }}
+      # Private repositories may not reach OCI Factory's self-hosted runners, so
+      # use GitHub-hosted ones until the repository is public.
+      arch-map: ${{ github.event.repository.visibility != 'public' && '{"amd64":["ubuntu-24.04"],"arm64":["ubuntu-24.04-arm"]}' || needs.validate-release.outputs.arch-map }}
       rockcraft-test: ${{ matrix.run-tests }}
       pro-services: ${{ matrix.pro-services }}
     secrets:
@@ -111,12 +121,10 @@ jobs:
     permissions:
       packages: write
     steps:
-      - name: Check public Pro image
-        if: github.event.repository.visibility == 'public' && matrix.pro-services != ''
-        run: echo "::warning::Uploading Pro enabled rocks to GHCR is not allowed for public repositories."
-
+      # Canonical's rocks-actions skips Pro-enabled rocks in public repositories.
+      # This repository publishes them to GHCR as an interim measure, approved
+      # until the rock store is available.
       - name: Upload rock to GHCR
-        if: github.event.repository.visibility != 'public' || matrix.pro-services == ''
         uses: canonical/oci-factory/.github/actions/upload-rock@f217eb0acc0d0359c4c8afa772a263ca069bb656
         with:
           artifact_name: ${{ matrix.artifact-name }}
@@ -126,3 +134,4 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
           decrypt-passphrase: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
+

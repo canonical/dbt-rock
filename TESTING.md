@@ -9,29 +9,54 @@ They run against the packed rock, loaded into Docker as `dbt:test`.
 
 ```bash
 rockcraft pack
-rockcraft test                                   # all tasks
+rockcraft test                                   # all tasks on all systems
 rockcraft test craft:ubuntu-26.04:spread/general/postgres
 ```
 
 `bash tests/integration/run.sh` runs the same pack-and-test sequence and
 forwards any arguments to `rockcraft test` to select a task.
 
-Locally, the Spread `craft` backend provisions an Ubuntu 26.04 LXD virtual
-machine, requiring LXD VM support, networking, and enough storage for the
+Locally, the Spread `craft` backend provisions an LXD virtual machine for each
+system, requiring LXD VM support, networking, and enough storage for the
 worker image. Environments running inside UTM also need nested virtualization
-enabled. In CI, it runs on the Ubuntu 26.04 build runner.
+enabled.
+
+The test configuration is kept in `spread.yaml`, as in the other Canonical
+rock repositories, because `canonical/rocks-actions` only enables tests for
+images that have a `spread.yaml`. Rockcraft warns that this file name is
+deprecated in favour of `rockcraft-test.yaml`.
+
+## CI/CD
+
+CI runs the Spread suite while packing the rock, through the `rockcraft-test`
+input of OCI Factory's `Build-Rock` workflow (`rockcraft pack` followed by
+`rockcraft test`). On CI, Rockcraft runs the suite directly on the build
+runner and selects the Spread system that matches the runner's Ubuntu release,
+so `spread.yaml` lists `ubuntu-24.04` alongside `ubuntu-26.04`. The rock itself
+is always built on its `ubuntu@26.04` base inside LXD.
 
 For pull requests targeting `main`, the `rock` workflow validates the CI
-configuration, packs a non-Pro rock on Ubuntu 26.04 runners for both
-architectures, runs the Spread tests, and runs Canonical's image tests. It does
-not need Ubuntu Pro secrets or publish the image.
+configuration, packs and tests a non-Pro rock for both architectures on
+GitHub's Ubuntu 24.04 runners, and runs Canonical's image tests. It does not
+need Ubuntu Pro secrets or publish the image. Ubuntu 26.04 runners are not
+used: their `sudo` (sudo-rs) drops the `CI` variable when the pack action runs
+Rockcraft, so Rockcraft tries to launch an LXD VM instead.
 
-Pushes to `main`, `v*` tags, and manual runs use Canonical's reusable
-validation, build, and image-test workflows. The `.github/ci.yaml`
-configuration builds the image with Ubuntu Pro's `esm-apps` and `esm-infra`
-services and enables GHCR upload and CVE scanning.
-Canonical's action skips GHCR publishing for Pro-enabled images in public
-repositories. Configure these GitHub Actions repository secrets:
+Pushes to `main` and `v*` tags, and manual runs on them, follow the job graph of
+`canonical/rocks-actions`' `Rock.yaml` (validate, build and test, image tests,
+upload) by calling the same pinned reusable workflows. They are called
+directly for two reasons. First, `Rock.yaml` clones the repository with an
+organisation `REPO_CLONER_TOKEN`, while this workflow uses the repository's
+`GITHUB_TOKEN`, which works whether the repository is private or public.
+Second, `Rock.yaml` would also build the Pro image for pull requests, which
+cannot use the Pro secrets. The `.github/ci.yaml` configuration builds the
+image with Ubuntu Pro's `esm-apps` and `esm-infra` services and enables GHCR
+upload and CVE scanning. Release builds run the Spread suite because
+`spread.yaml` exists. While the repository is private they run on GitHub's
+Ubuntu 24.04 runners. Once it is public they use OCI Factory's default runners,
+including its self-hosted arm64 runners, like other Canonical rocks. Manual
+runs on other branches skip the release jobs.
+Configure these GitHub Actions repository secrets:
 `UBUNTU_PRO_TOKEN` and `UBUNTU_PRO_ARTIFACT_PASSPHRASE`. The passphrase protects
 the Pro-enabled build artifact and must be retained for consumers that need to
 decrypt it. Until these secrets are configured, non-PR builds will fail.
@@ -40,9 +65,38 @@ The release workflow passes only these Pro secrets and the repository's
 other registries requires updating the workflow to pass their credentials
 explicitly.
 
-The pinned `rocks-actions` version detects Spread tests via `spread.yaml`;
-this repository uses `rockcraft-test.yaml`, so its non-PR pipeline does not
-currently run the Spread suite.
+### Publishing the Pro image
+
+The Pro-enabled rock is published to `ghcr.io/canonical/dbt-rock/dbt`.
+Canonical's `rocks-actions` skips this upload in public repositories, so this
+workflow uploads it itself. Publishing the Pro image publicly is an approved
+interim measure until the rock store is available; after that, publish it
+there and stop uploading it to GHCR.
+
+GHCR creates new packages as private, whatever the repository's visibility,
+and the workflow cannot change that. After the first release, an organisation
+or package admin must set the package to public under the package's
+Settings > Danger Zone > Change visibility. The organisation must also allow
+public packages (Organisation settings > Packages).
+
+### Making the repository public
+
+The workflows need no changes when the repository becomes public: the runner
+selection checks the repository's visibility, and the Pro image is published
+the same way. Pull requests from forks run with a read-only token, without
+secrets, and only on GitHub-hosted runners, so they cannot reach the Pro
+secrets or publish images. Before switching, configure the repository so that
+outside contributors cannot change what gets released:
+
+- Add a ruleset for `main` that requires a pull request, an approving review
+  from code owners (see `CODEOWNERS`), and the `rock` workflow checks to pass,
+  and that blocks force pushes and deletion.
+- Add a tag ruleset for `v*` that only maintainers can bypass, so only they
+  can create release tags.
+- Under Settings > Actions > General, require approval for workflow runs from
+  all outside collaborators' fork pull requests.
+- Grant write access only to maintainers: anyone with write access can use the
+  Pro secrets and publish images.
 
 For a local Pro-enabled build, use:
 
@@ -53,7 +107,7 @@ rockcraft pack --pro esm-apps,esm-infra
 ## Layout
 
 ```
-rockcraft-test.yaml            # backend + suite: installs docker, loads the rock
+spread.yaml                    # backend + suite: installs docker, loads the rock
 spread/general/
 ├── smoke/task.yaml            # `dbt --version`: core + all 6 adapters present
 └── postgres/

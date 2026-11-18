@@ -1,8 +1,12 @@
+project: dbt-rock
+
 backends:
   craft:
     type: craft
+    # CI runs the system matching the runner, which is Ubuntu 24.04.
     systems:
       - ubuntu-26.04:
+      - ubuntu-24.04:
 
 suites:
   spread/general/:
