@@ -113,12 +113,16 @@ parts:
     # dbt-postgres depends on psycopg2-binary, which bundles its own libpq and
     # OpenSSL. As dbt recommends for production, replace it with psycopg2 of
     # the same version built from source against the system libpq.
+    # dbt-spark caps thrift below 0.23, but CVE-2026-41608, CVE-2026-43871 and
+    # CVE-2026-66053 are fixed only in 0.24.0. thrift has no Python API breaks
+    # in 0.23-0.25, so override the cap until dbt-spark allows a fixed version.
     override-build: |
       craftctl default
       version=$(pip show psycopg2-binary | sed -n 's/^Version: //p')
       test -n "$version"
       pip uninstall -y psycopg2-binary
       pip install --no-deps --no-binary psycopg2 "psycopg2==$version"
+      pip install --no-deps "thrift==0.25.0"
     stage:
       - usr/bin/dbt
       - usr/lib/python3.14/site-packages

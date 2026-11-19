@@ -70,6 +70,9 @@ import pyodbc
 
 for name in ("PyHive", "thrift", "thrift_sasl", "pure-sasl", "pyodbc"):
     print(f"{name}: {importlib.metadata.version(name)}")
+thrift_pin = re.search(r'"thrift==([^"]+)"', recipe["parts"]["dbt"]["override-build"])
+assert thrift_pin, "rockcraft.yaml no longer overrides the thrift version"
+assert importlib.metadata.version("thrift") == thrift_pin[1], "thrift override not applied"
 print(f"pyodbc driver manager: {pyodbc.drivers()=}")
 
 for command in (["odbcinst", "-j"], ["isql", "--version"]):

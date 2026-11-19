@@ -20,7 +20,8 @@
       "customType": "regex",
       "managerFilePatterns": ["/^rockcraft\\.yaml$/"],
       "matchStrings": [
-        "(?<depName>dbt-[a-zA-Z0-9_-]+)(?:\\[[^\\]]*\\])?==(?<currentValue>[^\\s]+)"
+        "(?<depName>dbt-[a-zA-Z0-9_-]+)(?:\\[[^\\]]*\\])?==(?<currentValue>[^\\s]+)",
+        "\"(?<depName>thrift)==(?<currentValue>[^\\s\"]+)\""
       ],
       "datasourceTemplate": "pypi"
     }

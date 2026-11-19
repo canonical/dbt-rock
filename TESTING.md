@@ -54,6 +54,12 @@ cat output/commands.log
 tail -n 200 output/logs/dbt.log
 ```
 
+For failed image tests, the `vulnerability-diagnostics` job prints the uploaded
+Trivy findings, including installed and fixed versions, to its log. OCI Factory
+also adds a vulnerability table to the run summary and uploads the complete
+`*.vulnerability-report.json` artifact. If no report was produced, check the
+original image-test job for errors before or during the scan.
+
 An allocation failure before task preparation cannot produce task diagnostics;
 use the build-step log in that case. Local VM runs have no GitHub job summary.
 The host-side reporting and result-verification regression tests can also run
@@ -307,8 +313,11 @@ smoke task fails if `psycopg2-binary` is installed or if `psycopg2` loads any
 libpq other than `/usr/lib/<triplet>/libpq.so.5`. Other wheels supply some
 native dependencies;
 the import and PostgreSQL connection checks validate the currently pinned
-versions, not every authentication method. pyodbc 5.2 and thrift 0.22 have no
-Python 3.14 wheels, so the build compiles them (pyodbc against `unixodbc-dev`). Spark
+versions, not every authentication method. pyodbc and thrift have no
+Python 3.14 wheels, so the build compiles them (pyodbc against `unixodbc-dev`).
+dbt-spark caps thrift below 0.23, which has known CVEs, so the build installs the
+fixed thrift version pinned in `rockcraft.yaml` over it; the smoke task checks
+that this version is installed and `pip check` reports the conflict. Spark
 Kerberos authentication may need Kerberos/SASL libraries that are not included.
 
 ## Supply-chain workflows

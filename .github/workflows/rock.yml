@@ -111,6 +111,24 @@ jobs:
     permissions:
       contents: read
 
+  vulnerability-diagnostics:
+    needs: [test-pr, test-release]
+    if: ${{ !cancelled() && (needs.test-pr.result == 'failure' || needs.test-release.result == 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Download vulnerability reports
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: "*.vulnerability-report.json"
+          path: vulnerability-reports
+      - name: Print vulnerability findings
+        run: python3 .github/scripts/report-vulnerabilities.py vulnerability-reports
+
   upload-release:
     needs: [validate-release, test-release]
     if: needs.validate-release.outputs.ghcr-upload == 'true'
@@ -134,4 +152,3 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
           decrypt-passphrase: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
-
