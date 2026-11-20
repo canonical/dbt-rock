@@ -170,6 +170,43 @@ class ResultVerificationTests(unittest.TestCase):
                 verify_dbt("spark", "spark_shop", "docs", [], target=target)
                 verify_dbt("spark", "spark_shop", "freshness", [], target=target)
 
+    def test_retry_verification_requires_only_previously_failed_test(self):
+        rel_test = "test.shop.relationships_stg_orders_status__status__ref_order_statuses_.123"
+        other_test = "test.shop.not_null_stg_orders_order_id.456"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory, "output/target")
+            target.mkdir(parents=True)
+            target.joinpath("manifest.json").write_text(
+                json.dumps(
+                    {
+                        "metadata": {"adapter_type": "postgres"},
+                        "nodes": {
+                            rel_test: {"resource_type": "test"},
+                            other_test: {"resource_type": "test"},
+                        },
+                    }
+                )
+            )
+            target.joinpath("run_results.json").write_text(
+                json.dumps({"results": [{"unique_id": rel_test, "status": "pass"}]})
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                verify_dbt("postgres", "shop", "retry", ["test"], target=target)
+
+            # Re-running unrelated tests or failing the retry must be rejected.
+            for bad_results in (
+                [{"unique_id": rel_test, "status": "fail"}],
+                [
+                    {"unique_id": rel_test, "status": "pass"},
+                    {"unique_id": other_test, "status": "pass"},
+                ],
+            ):
+                target.joinpath("run_results.json").write_text(
+                    json.dumps({"results": bad_results})
+                )
+                with self.assertRaises(AssertionError):
+                    verify_dbt("postgres", "shop", "retry", ["test"], target=target)
+
 
 if __name__ == "__main__":
     unittest.main()

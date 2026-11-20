@@ -47,6 +47,16 @@ adapter_contract:
       port: 10000
       schema: analytics
       threads: 1
+    spark_http:
+      type: spark
+      method: http
+      host: 127.0.0.1
+      port: 443
+      token: unused
+      organization: "0"
+      cluster: unused
+      schema: analytics
+      threads: 1
     spark_odbc:
       type: spark
       method: odbc

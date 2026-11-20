@@ -44,6 +44,21 @@ execute: |
       --entrypoint dbt "$DBT_IMAGE" --warn-error --no-use-colors --no-partial-parse "$@"
   }
 
+  dbt_agent() {
+    docker run --rm --network dbt-git \
+      -v "$PWD/output/project":/project \
+      -v "$PWD/output":/output \
+      -v "$PWD/output/agent/ssh.sock":/ssh-agent.sock \
+      -v "$PWD/output/ssh/known_hosts":/ssh/known_hosts:ro \
+      -v "$PWD/output/ssh/agent.conf":/etc/ssh/ssh_config.d/dbt.conf:ro \
+      -w /project \
+      -e SSH_AUTH_SOCK=/ssh-agent.sock \
+      -e DBT_PROFILES_DIR=/project \
+      -e DBT_TARGET_PATH=/output/target \
+      -e DBT_LOG_PATH=/output/logs \
+      --entrypoint dbt "$DBT_IMAGE" --warn-error --no-use-colors --no-partial-parse "$@"
+  }
+
   # The rock's own ssh-keygen creates the client key, owned by the rock user.
   for key in client unrelated; do
     run_logged docker run --rm --network none -v "$PWD/output/ssh":/ssh \
@@ -105,16 +120,17 @@ execute: |
     -e SSH_AUTH_SOCK=/ssh-agent.sock \
     --entrypoint git "$DBT_IMAGE" ls-remote --tags git@gitserver:ssh_pkg.git
   test "$(grep -Ec "refs/tags/v1\.0\.0$" output/commands.log)" -eq 2
-  docker rm -f dbt-ssh-agent
 
   run_logged dbt deps
   run_logged dbt parse
   run_logged python3 verify.py
 
-  # A fresh install from package-lock.yml must resolve to the same commits.
+  # A fresh install from package-lock.yml via SSH_AUTH_SOCK (without mounting
+  # the private key) must resolve to the exact same commits.
   cp output/project/package-lock.yml output/package-lock.first.yml
   rm -rf output/project/dbt_packages
-  run_logged dbt deps
+  run_logged dbt_agent deps
+  docker rm -f dbt-ssh-agent
   run_logged diff -u output/package-lock.first.yml output/project/package-lock.yml
   run_logged dbt parse
   run_logged python3 verify.py

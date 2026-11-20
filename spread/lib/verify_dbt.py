@@ -67,6 +67,14 @@ def verify_dbt(
             assert "relationships_stg_orders_status" in failed[0]["unique_id"], failed
             assert failed[0]["failures"] == 1, failed
             allowed = {"pass", "fail"}
+        elif stage == "retry":
+            expected = {
+                key
+                for key, node in nodes.items()
+                if node["resource_type"] == "test"
+                and "relationships_stg_orders_status" in key
+            }
+            allowed = {"pass"}
         else:
             allowed = {"success", "pass"}
         assert expected, f"No expected nodes for {stage}"

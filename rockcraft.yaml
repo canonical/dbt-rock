@@ -1,5 +1,5 @@
 name: dbt
-version: "1.0-dev2"
+version: "1.0-dev3"
 summary: dbt-core and official dbt-labs adapters OSS v1
 description: |
   dbt (data build tool) transforms raw warehouse data into trusted data products.

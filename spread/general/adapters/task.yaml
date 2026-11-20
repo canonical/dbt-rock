@@ -28,7 +28,7 @@ execute: |
 
   # Without a server these connections must fail inside the client libraries.
   # dbt-spark reports "additional dependencies" when PyHive or pyodbc is absent.
-  for target in spark spark_odbc; do
+  for target in spark spark_http spark_odbc; do
     if dbt_offline "debug-$target" debug --connection --target "$target" \
         > "output/debug-$target.log" 2>&1; then
       echo "dbt debug unexpectedly connected for $target" >&2
@@ -40,6 +40,7 @@ execute: |
     fi
   done
   grep -E "TTransportException|Could not connect" output/debug-spark.log
+  grep -E "ConnectionRefusedError|Connection refused" output/debug-spark_http.log
   grep -F "[unixODBC][Driver Manager]Can't open lib '/opt/missing/libsparkodbc_sb64.so'" \
     output/debug-spark_odbc.log
   touch output/passed

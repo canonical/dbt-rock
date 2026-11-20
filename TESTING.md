@@ -157,9 +157,10 @@ spread/general/
 ├── adapters/                  # network-disabled parsing with all 6 adapters + Spark client errors
 ├── deps/                      # `dbt deps` from dbt Hub + git over HTTPS, SSH key, and SSH_AUTH_SOCK
 ├── postgres/
-│   ├── task.yaml              # starts PostgreSQL, runs dbt in the rock, checks results
-│   ├── init/01-raw-data.sql   # source tables (raw.customers, raw.orders)
-│   ├── shop/                  # dbt project (views, table, SCD2 snapshot, source freshness, tests)
+│   ├── task.yaml              # starts TLS PostgreSQL, runs dbt + ODBC checks in the rock
+│   ├── verify_odbc.py         # loads Ubuntu's psqlodbcw.so via pyodbc + unixODBC over TLS
+│   ├── init/                  # source tables (01-raw-data.sql) and TLS/hostssl setup (02-ssl.sh)
+│   ├── shop/                  # dbt project (views, table, incremental, SCD2 snapshot, macros, tests)
 │   └── expected/customer_orders.csv
 └── spark/
     ├── task.yaml              # starts Apache Spark Thrift Server, runs dbt-spark end-to-end
@@ -174,31 +175,40 @@ local or CI test environment.
 
 ## The PostgreSQL task
 
-1. Starts `postgres:16` on a dedicated Docker network. The SQL in `init/`
-   runs through `/docker-entrypoint-initdb.d`.
-2. Runs the rock with `shop/` mounted read-only. dbt writes `target/` and
-   `logs/` to a writable `output/` directory, because the rock runs as a
-   non-root user.
-3. Runs `dbt debug` (including its git check), `source freshness`, `seed`,
-   `run`, `snapshot`, `test` and `docs generate`.
+1. Generates a test CA, an untrusted CA, and a server certificate
+   (`SAN=DNS:postgres`), unpacks Ubuntu's `odbc-postgresql` driver
+   (`psqlodbcw.so`), and starts `postgres:16` on a dedicated Docker network.
+   `init/01-raw-data.sql` loads source tables and `init/02-ssl.sh` enables TLS
+   with `hostssl` required for all remote connections.
+2. Runs the rock with `shop/` and the CA bundle mounted read-only (`sslmode`
+   set to `verify-full`). dbt writes `target/` and `logs/` to a writable
+   `output/` directory, because the rock runs as a non-root user.
+3. Runs `dbt debug` (including its git check), `ls`, `compile`,
+   `source freshness`, `seed`, `run` (views, table, and `unique_key`
+   incremental model), `snapshot`, `test`, `docs generate`, and
+   `run-operation`.
 4. Verifies that `sources.json` and `run_results.json` contain the expected
    freshness, seeds, models, snapshots and tests, with no skipped, missing or
    failed nodes. Checks catalog relations and columns, and generated HTML
    documentation.
-5. Rejects an incorrect PostgreSQL password, checking both dbt's exit status
-   and the authentication error.
-6. Exports `analytics.customer_orders` as CSV and diffs it against
+5. Loads `psqlodbcw.so` inside the rock to verify ABI/symbol compatibility of
+   the source-compiled `pyodbc` and staged `unixODBC` (`libodbc`, `odbcinst`,
+   `isql`) over `SSLmode=verify-full` against the live PostgreSQL server.
+6. Rejects an incorrect password, a plaintext connection (`sslmode=disable`),
+   and an untrusted CA (`sslmode=verify-full` with `wrong-ca.crt`), checking
+   both dbt's exit status and each error message.
+7. Exports `analytics.customer_orders` as CSV and diffs it against
    `expected/customer_orders.csv`.
-7. Runs `dbt build` again to check that re-running is idempotent, then diffs
-   again. Updates a customer row to verify SCD Type 2 history tracking in
-   `dbt snapshot`, and introduces an invalid order status requiring the
-   relationship test to fail for exactly that row before restoring it.
-8. Adds a completed order for a customer who previously had none, rebuilds,
-   and asserts the updated revenue and order count. Removes the order,
-   runs `dbt build --full-refresh`, and compares the original CSV again.
+8. Runs `dbt build` again to check that re-running (including the incremental
+   ledger) is idempotent, then diffs again. Updates a customer row to verify
+   SCD Type 2 history tracking in `dbt snapshot`, introduces an invalid order
+   status requiring the relationship test to fail, restores the row, and
+   verifies that `dbt retry` re-executes only that failed test.
+9. Adds a completed order for a customer who previously had none, rebuilds to
+   verify incremental append and updated revenue, then removes the order, runs
+   `dbt build --full-refresh`, and compares the original CSV again.
 
 To change the scenario, edit the SQL/dbt files and update the expected CSV.
-Nothing is generated at test time.
 
 ## The Spark task
 
@@ -239,8 +249,9 @@ mounting the private key into the container.
 The task parses the project and checks that `package-lock.yml` pins both git
 commits and the Hub package version, and that macros from all three packages
 and the dbt-utils generic test are used. It then removes `dbt_packages/` and
-reinstalls from `package-lock.yml`, which must not change. The SSH server's log
-is added to the job summary.
+reinstalls from `package-lock.yml` via `SSH_AUTH_SOCK` forwarding (without
+mounting the private key), checking that `package-lock.yml` does not change.
+The SSH server's log is added to the job summary.
 
 ## Other adapter coverage and runtime dependencies
 
@@ -260,21 +271,22 @@ disabled and dummy profile values. It verifies the manifest's adapter type,
 model dependency graph, data tests and adapter macros. This exercises profile
 validation and parsing, **not database connections or query execution**.
 
-The same task also runs `dbt debug --connection` for Spark's `thrift` and
-`odbc` methods without a server. Each must fail inside the client library: the
-thrift target with a `TTransportException`, and the odbc target with
+The same task also runs `dbt debug --connection` for Spark's `thrift`, `http`
+and `odbc` methods without a server. Each must fail inside the client library:
+the thrift target with a `TTransportException`, the http target with a
+`ConnectionRefusedError` from `THttpClient`, and the odbc target with
 unixODBC's `Can't open lib` error for the missing vendor driver. dbt-spark
 reports "additional dependencies" when PyHive or pyodbc cannot be imported, so
 that message fails the task.
 
 | Adapter | Current coverage | Further end-to-end testing |
 |---------|------------------|----------------------------|
-| PostgreSQL | Full local database scenario (views, table, SCD2 snapshot, source freshness, tests, docs) | Additional PostgreSQL versions and TLS/auth modes |
+| PostgreSQL | Full local TLS (`sslmode=verify-full`) scenario (views, table, incremental model, SCD2 snapshot, source freshness, `ls`/`compile`/`run-operation`/`retry`, tests, docs, and `pyodbc` + `unixODBC` via `psqlodbcw.so`) | Additional PostgreSQL versions and auth modes |
 | Snowflake | Plugin loading and offline parse | Dedicated account/warehouse and restricted CI credentials |
 | BigQuery | Plugin loading and offline parse | Dedicated GCP project/dataset and restricted CI credentials |
 | Redshift | Plugin loading and offline parse | Dedicated Redshift service; PostgreSQL is not a substitute for its SQL semantics |
 | Athena | Plugin loading and offline parse | AWS Athena, Glue and S3 resources with restricted CI credentials |
-| Spark | Full local Thrift server scenario (seed, views, Parquet table, incremental model, tests, docs); offline odbc driver-manager check | Databricks HTTP/ODBC endpoints with vendor ODBC driver and restricted CI credentials |
+| Spark | Full local Thrift server scenario (seed, views, Parquet table, incremental model, tests, docs); offline `http` and `odbc` client checks | Databricks HTTP/ODBC endpoints with vendor ODBC driver and restricted CI credentials |
 
 dbt-spark is installed with the `PyHive` and `odbc` extras, so the `thrift`,
 `http` and `odbc` methods are available. The smoke task checks that dbt-spark
@@ -355,13 +367,15 @@ Kerberos authentication may need Kerberos/SASL libraries that are not included.
   checked-out revision has no `rockcraft.yaml`. Once a recipe exists, the
   configured image must be available in GHCR; unsuppressed `HIGH`/`CRITICAL` or
   KEV findings fail the workflow and render a summary table.
-- The `sbom` workflow runs on published GitHub releases (and `workflow_dispatch`)
-  on Canonical's private-endpoint self-hosted runners
-  (`self-hosted-linux-amd64-noble-private-endpoint-medium`), submitting both
-  the source archive and the published `amd64` and `arm64` GHCR rock images to
-  Canonical's SBOM service (`sbom-request.canonical.com`) and uploading the
-  downloaded SBOM reports as workflow artifacts. Set these repository variables
-  to enable it: `SBOM_DEPARTMENT`, `SBOM_TEAM`, `SBOM_PRODUCT_NAME`, and
+- The `sbom` workflow runs on published GitHub releases (`release: published`,
+  not plain tag pushes) and manual `workflow_dispatch` (once merged to `main`,
+  with an optional `image-tag` input) on Canonical's private-endpoint
+  self-hosted runners (`self-hosted-linux-amd64-noble-private-endpoint-medium`),
+  submitting both the source archive and each published per-architecture
+  (`amd64` and `arm64`) GHCR rock image to Canonical's SBOM service
+  (`sbom-request.canonical.com`) and uploading the downloaded SBOM reports as
+  workflow artifacts. Set these repository variables to enable it:
+  `SBOM_DEPARTMENT`, `SBOM_TEAM`, `SBOM_PRODUCT_NAME`, and
   `SBOM_NOTIFICATION_EMAIL`. The department and team must be accepted by the
   SBOM service. Also allow this repository to use the private
   `canonical/cs-github-actions` repository and the private-endpoint runner

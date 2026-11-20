@@ -100,7 +100,7 @@ jobs:
         id: archive
         run: |
           commit_id=$(git rev-parse HEAD)
-          git archive --format=tar.gz --output "$RUNNER_TEMP/dbt-rock.tar.gz" HEAD
+          git archive --format=tar.gz --output dbt-rock.tar.gz HEAD
           echo "commit-id=$commit_id" >> "$GITHUB_OUTPUT"
 
       - name: Generate and publish source SBOM
@@ -112,7 +112,7 @@ jobs:
           team: ${{ vars.SBOM_TEAM }}
           product-name: ${{ vars.SBOM_PRODUCT_NAME }}
           notification-email: ${{ vars.SBOM_NOTIFICATION_EMAIL }}
-          source-code-file: ${{ runner.temp }}/dbt-rock.tar.gz
+          source-code-file: dbt-rock.tar.gz
           source-code-commit-id: ${{ steps.archive.outputs.commit-id }}
           source-code-format: tar
           source-code-compression: gz
@@ -157,19 +157,33 @@ jobs:
           set -euo pipefail
           image_ref="${REGISTRY_REPO}/${IMAGE_NAME}:${IMAGE_TAG}"
           # generate-sboms requires a docker-save archive with a .tar extension.
-          image_file="${RUNNER_TEMP}/${IMAGE_NAME}-${ARCHITECTURE}.tar"
+          image_file="${IMAGE_NAME}-${ARCHITECTURE}.tar"
 
-          digest=$(skopeo inspect \
-            --override-os linux --override-arch "$ARCHITECTURE" \
+          raw_manifest=$(mktemp)
+          skopeo inspect --raw \
             --creds "${REGISTRY_USER}:${REGISTRY_TOKEN}" \
-            "docker://${image_ref}" | jq -r '.Digest')
+            "docker://${image_ref}" > "$raw_manifest"
+          if jq -e '.manifests != null' "$raw_manifest" >/dev/null; then
+            digest=$(jq -er --arg arch "$ARCHITECTURE" \
+              'first(.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest)' \
+              "$raw_manifest")
+          else
+            skopeo inspect --config \
+              --creds "${REGISTRY_USER}:${REGISTRY_TOKEN}" \
+              "docker://${image_ref}" \
+              | jq -e --arg arch "$ARCHITECTURE" '.os == "linux" and .architecture == $arch' >/dev/null
+            digest=$(skopeo manifest-digest "$raw_manifest")
+          fi
+          rm -f "$raw_manifest"
           test -n "$digest" && test "$digest" != "null"
 
           skopeo copy \
-            --override-os linux --override-arch "$ARCHITECTURE" \
             --src-creds "${REGISTRY_USER}:${REGISTRY_TOKEN}" \
-            "docker://${image_ref}" \
+            "docker://${REGISTRY_REPO}/${IMAGE_NAME}@${digest}" \
             "docker-archive:${image_file}:${image_ref}"
+
+          tar -xOf "${image_file}" manifest.json \
+            | jq -e --arg tag "${image_ref}" 'length == 1 and .[0].RepoTags == [$tag]' >/dev/null
 
           echo "image-file=$image_file" >> "$GITHUB_OUTPUT"
           echo "image-digest=$digest" >> "$GITHUB_OUTPUT"

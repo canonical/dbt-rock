@@ -9,4 +9,6 @@ shop:
       password: "{{ env_var('DBT_PG_PASSWORD') }}"
       dbname: warehouse
       schema: analytics
+      sslmode: "{{ env_var('DBT_PG_SSLMODE', 'verify-full') }}"
+      sslrootcert: "{{ env_var('DBT_PG_SSLROOTCERT', '/tls/ca.crt') }}"
       threads: 4

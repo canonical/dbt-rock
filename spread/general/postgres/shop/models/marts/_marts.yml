@@ -1,6 +1,14 @@
 version: 2
 
 models:
+  - name: completed_order_ledger
+    description: Incremental ledger of completed orders keyed by order_id.
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+      - name: amount
+        data_tests: [not_null]
+
   - name: customer_orders
     description: Order statistics per customer, including customers without orders.
     columns:
