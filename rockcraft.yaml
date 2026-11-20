@@ -1,5 +1,5 @@
 name: dbt
-version: "1.0-dev1"
+version: "1.0-dev2"
 summary: dbt-core and official dbt-labs adapters OSS v1
 description: |
   dbt (data build tool) transforms raw warehouse data into trusted data products.
@@ -61,9 +61,14 @@ parts:
       - openssl_config
       - python3_standard
       - python3.14-venv_ensurepip
+    # ensurepip and its bundled pip/setuptools wheels are only needed in stage
+    # while building the dbt part's source distributions.
+    prime:
+      - -usr/lib/python3.14/ensurepip
+      - -usr/share/python-wheels
 
   # unixODBC has no chisel slices, so stage its debs and keep only the
-  # driver manager libraries, CLI tools, configuration, and copyrights.
+  # driver manager libraries, CLI tools, configuration, dpkg metadata, and copyrights.
   unixodbc:
     plugin: nil
     stage-packages:
@@ -75,6 +80,21 @@ parts:
     override-build: |
       craftctl default
       touch "$CRAFT_PART_INSTALL/etc/odbcinst.ini"
+      install -d "$CRAFT_PART_INSTALL/var/lib/dpkg/status.d"
+      for deb in "$CRAFT_PART_INSTALL/../stage_packages"/*.deb; do
+        pkg=$(dpkg-deb -f "$deb" Package)
+        case "$pkg" in
+          libodbc2|libodbcinst2|odbcinst|unixodbc|unixodbc-common)
+            {
+              dpkg-deb -f "$deb"
+              printf 'Status: install ok installed\n'
+            } > "$CRAFT_PART_INSTALL/var/lib/dpkg/status.d/$pkg"
+            ;;
+        esac
+      done
+      for pkg in libodbc2 libodbcinst2 odbcinst unixodbc unixodbc-common; do
+        test -s "$CRAFT_PART_INSTALL/var/lib/dpkg/status.d/$pkg"
+      done
     stage:
       - etc/odbc.ini
       - etc/odbcinst.ini
@@ -88,6 +108,7 @@ parts:
       - usr/share/doc/odbcinst/copyright
       - usr/share/doc/unixodbc/copyright
       - usr/share/doc/unixodbc-common/copyright
+      - var/lib/dpkg/status.d/*
 
   dbt:
     plugin: python
@@ -127,3 +148,56 @@ parts:
       - usr/bin/dbt
       - usr/lib/python3.14/site-packages
       - usr/lib/python3.14/sitecustomize.py
+
+  deb-security-manifest:
+    plugin: nil
+    after:
+      - python3
+      - unixodbc
+    build-packages:
+      - zstd
+    override-prime: |
+      craftctl default
+      /usr/bin/python3 - <<'PY'
+      import email
+      import json
+      import os
+      from pathlib import Path
+      import subprocess
+
+      prime = Path(os.environ["CRAFT_PRIME"])
+      entries = set()
+      chisel = subprocess.check_output(
+          ["zstdcat", str(prime / "var/lib/chisel/manifest.wall")], text=True
+      )
+      for line in chisel.splitlines():
+          if not line.strip():
+              continue
+          record = json.loads(line)
+          if record.get("kind") == "package":
+              entries.add(f"ii,{record['name']},{record['version']},,")
+
+      for status_file in sorted((prime / "var/lib/dpkg/status.d").iterdir()):
+          header = email.message_from_string(status_file.read_text())
+          pkg = header["Package"]
+          version = header["Version"]
+          source = (header.get("Source") or pkg).strip()
+          if "(" in source:
+              src_pkg, rest = source.split("(", 1)
+              src_pkg = src_pkg.strip()
+              src_ver = rest.rstrip(")").strip()
+          else:
+              src_pkg = source
+              src_ver = version
+          entries.add(f"ii,{pkg},{version},{src_pkg},{src_ver}")
+
+      manifest = prime / "usr/share/rocks/dpkg.query"
+      manifest.parent.mkdir(parents=True, exist_ok=True)
+      manifest.write_text(
+          "# os-release\n"
+          + (prime / "etc/os-release").read_text()
+          + "# dpkg-query\n"
+          + "\n".join(sorted(entries))
+          + "\n"
+      )
+      PY

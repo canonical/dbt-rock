@@ -48,17 +48,25 @@ execute: |
     docker exec -i "$PG_CONTAINER" psql -U dbt -d warehouse -v ON_ERROR_STOP=1 "$@"
   }
 
+  verify() {
+    run_logged python3 "$PROJECT_PATH/spread/lib/verify_dbt.py" postgres shop "$@"
+  }
+
   # Full debug checks the project, profile, git dependency and connection.
   run_logged dbt debug
   grep -E "git \[OK found\]" output/commands.log
+  run_logged dbt source freshness
+  verify freshness
   run_logged dbt seed
-  run_logged python3 verify.py seed seed
+  verify seed seed
   run_logged dbt run
-  run_logged python3 verify.py run model
+  verify run model
+  run_logged dbt snapshot
+  verify snapshot snapshot
   run_logged dbt test
-  run_logged python3 verify.py test test
+  verify test test
   run_logged dbt docs generate
-  run_logged python3 verify.py docs
+  verify docs
 
   if DBT_TEST_PASSWORD=incorrect run_logged dbt debug --connection; then
     echo "dbt unexpectedly connected with an invalid password." >&2
@@ -74,10 +82,18 @@ execute: |
 
   # Re-running against existing relations must be idempotent
   run_logged dbt build
-  run_logged python3 verify.py build seed model test
+  verify build seed model snapshot test
   psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
     > output/customer_orders.csv
   run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
+
+  # SCD Type 2 snapshot must close the previous row and insert the updated version.
+  run_logged psql -c "UPDATE raw.customers SET email = 'dan.updated@example.com', created_at = '2024-05-01 00:00:00+00' WHERE id = 4"
+  run_logged dbt snapshot
+  verify snapshot-update snapshot
+  test "$(psql -Atc "SELECT count(*) || ',' || count(*) FILTER (WHERE dbt_valid_to IS NOT NULL) FROM analytics.customers_snapshot WHERE id = 4")" = "2,1"
+  run_logged psql -c "UPDATE raw.customers SET email = 'dan.brown@example.com', created_at = '2024-02-20 16:45:00+00' WHERE id = 4"
+  run_logged psql -c "DROP TABLE analytics.customers_snapshot"
 
   # A broken source relationship must cause dbt (not only our CSV check) to fail.
   run_logged psql -c "UPDATE raw.orders SET status = 'unknown' WHERE id = 6"
@@ -87,16 +103,16 @@ execute: |
   else
     test "$?" -eq 1
   fi
-  run_logged python3 verify.py negative-data test
+  verify negative-data test
   run_logged psql -c "UPDATE raw.orders SET status = 'cancelled' WHERE id = 6"
 
   run_logged psql -c "INSERT INTO raw.orders VALUES (7, 4, '2024-04-04', 'completed', 2500)"
   run_logged dbt build
-  run_logged python3 verify.py updated-build seed model test
+  verify updated-build seed model snapshot test
   test "$(psql -Atc "SELECT lifetime_value || ',' || total_orders FROM analytics.customer_orders WHERE customer_id = 4")" = "25.00,1"
   run_logged psql -c "DELETE FROM raw.orders WHERE id = 7"
   run_logged dbt build --full-refresh
-  run_logged python3 verify.py full-refresh seed model test
+  verify full-refresh seed model snapshot test
   psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
     > output/customer_orders.csv
   run_logged diff -u expected/customer_orders.csv output/customer_orders.csv

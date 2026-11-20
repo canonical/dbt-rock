@@ -5,8 +5,8 @@ backends:
     type: craft
     # CI runs the system matching the runner, which is Ubuntu 24.04.
     systems:
-      - ubuntu-26.04:
-      - ubuntu-24.04:
+      - ubuntu-26.04
+      - ubuntu-24.04
 
 suites:
   spread/general/:
@@ -29,9 +29,11 @@ suites:
       fi
 
       # Wait for docker daemon to come online
-      sudo apt install --yes retry
-      retry --times=10 --delay 2 -- docker images
-      sudo apt remove --yes retry
+      for _ in $(seq 10); do
+        if docker images >/dev/null 2>&1; then break; fi
+        sleep 2
+      done
+      docker images >/dev/null
 
       # Load the rock into docker
       sudo rockcraft.skopeo --insecure-policy copy "oci-archive:$CRAFT_ARTIFACT" "docker-daemon:$DBT_IMAGE"

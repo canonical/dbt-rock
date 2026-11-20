@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 report = runpy.run_path(str(ROOT / "spread/lib/report.py"))["report"]
-VERIFY = ROOT / "spread/general/postgres/verify.py"
+VERIFY = ROOT / "spread/lib/verify_dbt.py"
+verify_dbt = runpy.run_path(str(VERIFY))["verify_dbt"]
 
 
 class ReportingTests(unittest.TestCase):
@@ -94,7 +95,7 @@ class ResultVerificationTests(unittest.TestCase):
                 json.dumps({"results": results})
             )
             return subprocess.run(
-                ["python3", str(VERIFY), "run", "model"],
+                ["python3", str(VERIFY), "postgres", "shop", "run", "model"],
                 cwd=directory,
                 capture_output=True,
                 text=True,
@@ -114,6 +115,60 @@ class ResultVerificationTests(unittest.TestCase):
         ):
             with self.subTest(results=results):
                 self.assertNotEqual(self.verify(results).returncode, 0)
+
+    def test_spark_docs_and_freshness_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory, "output/target")
+            target.mkdir(parents=True)
+            target.joinpath("manifest.json").write_text(
+                json.dumps(
+                    {
+                        "metadata": {"adapter_type": "spark"},
+                        "nodes": {
+                            "model.spark_shop.customer_orders": {
+                                "resource_type": "model"
+                            },
+                            "seed.spark_shop.order_statuses": {
+                                "resource_type": "seed"
+                            },
+                        },
+                    }
+                )
+            )
+            target.joinpath("catalog.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": {
+                            "model.spark_shop.customer_orders": {
+                                "columns": {
+                                    "CUSTOMER_ID": {},
+                                    "total_orders": {},
+                                    "completed_orders": {},
+                                    "lifetime_value": {},
+                                }
+                            },
+                            "seed.spark_shop.order_statuses": {"columns": {}},
+                        }
+                    }
+                )
+            )
+            target.joinpath("index.html").write_text("<html></html>")
+            target.joinpath("sources.json").write_text(
+                json.dumps(
+                    {
+                        "results": [
+                            {
+                                "unique_id": "source.spark_shop.raw.customers",
+                                "status": "pass",
+                                "max_loaded_at": "2024-02-20T16:45:00+00:00",
+                            }
+                        ]
+                    }
+                )
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                verify_dbt("spark", "spark_shop", "docs", [], target=target)
+                verify_dbt("spark", "spark_shop", "freshness", [], target=target)
 
 
 if __name__ == "__main__":

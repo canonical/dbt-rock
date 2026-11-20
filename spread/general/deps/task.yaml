@@ -18,6 +18,10 @@ execute: |
     printf 'Host gitserver\n  IdentityFile /ssh/client\n  UserKnownHostsFile /ssh/%s\n  StrictHostKeyChecking yes\n  BatchMode yes\n' "$1"
   }
 
+  ssh_agent_config() {
+    printf 'Host gitserver\n  UserKnownHostsFile /ssh/known_hosts\n  StrictHostKeyChecking yes\n  BatchMode yes\n'
+  }
+
   rock_git() {
     local config="$1"
     shift
@@ -63,6 +67,7 @@ execute: |
   printf 'gitserver %s\n' "$(cut -d' ' -f1,2 output/ssh/unrelated.pub)" > output/ssh/wrong_known_hosts
   ssh_config known_hosts > output/ssh/good.conf
   ssh_config wrong_known_hosts > output/ssh/wrong.conf
+  ssh_agent_config > output/ssh/agent.conf
   cat output/ssh/good.conf
 
   # Host keys are verified strictly: a mismatching known_hosts must fail.
@@ -73,6 +78,23 @@ execute: |
   grep -F "Host key verification failed" output/commands.log
   run_logged rock_git good.conf ls-remote --tags git@gitserver:ssh_pkg.git
   grep -E "refs/tags/v1\.0\.0$" output/commands.log
+
+  # Also verify SSH_AUTH_SOCK forwarding (without mounting the private key).
+  # ssh-agent checks SO_PEERCRED, so run it as the rock's _daemon_ UID (584792).
+  mkdir -p output/agent
+  chown 584792:584792 output/agent
+  eval "$(setpriv --reuid=584792 --regid=584792 --clear-groups ssh-agent -a "$PWD/output/agent/ssh.sock" -s)"
+  printf '%s\n' "$SSH_AGENT_PID" > output/agent/agent.pid
+  setpriv --reuid=584792 --regid=584792 --clear-groups \
+    env SSH_AUTH_SOCK="$PWD/output/agent/ssh.sock" ssh-add output/ssh/client
+  run_logged docker run --rm --network dbt-git \
+    -v "$PWD/output/agent/ssh.sock":/ssh-agent.sock \
+    -v "$PWD/output/ssh/known_hosts":/ssh/known_hosts:ro \
+    -v "$PWD/output/ssh/agent.conf":/etc/ssh/ssh_config.d/dbt.conf:ro \
+    -e SSH_AUTH_SOCK=/ssh-agent.sock \
+    --entrypoint git "$DBT_IMAGE" ls-remote --tags git@gitserver:ssh_pkg.git
+  kill "$SSH_AGENT_PID"
+  rm -f output/agent/agent.pid
 
   run_logged dbt deps
   run_logged dbt parse
@@ -93,6 +115,7 @@ debug: |
   docker logs dbt-gitserver 2>&1 | tail -n 100 || true
 
 restore: |
+  if [ -f output/agent/agent.pid ]; then kill "$(cat output/agent/agent.pid)" 2>/dev/null || true; fi
   docker logs dbt-gitserver > output/gitserver.log 2>&1 || true
   docker rm -f dbt-gitserver || true
   docker network rm dbt-git || true

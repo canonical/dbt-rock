@@ -1,4 +1,6 @@
 packages:
+  - package: godatadriven/dbt_date
+    version: 0.10.1
   - git: https://github.com/dbt-labs/dbt-utils.git
     revision: 1.4.1
   # Served by the disposable SSH git server that the task starts.

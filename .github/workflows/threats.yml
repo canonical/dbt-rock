@@ -5,13 +5,16 @@ on:
   schedule:
     - cron: "0 1 * * *"
 
+permissions: {}
+
 jobs:
-  check-recipe:
+  prepare:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
-      exists: ${{ steps.recipe.outputs.exists }}
+      scan: ${{ steps.finalize.outputs.scan }}
+      build-matrix: ${{ steps.read-ci-config.outputs.build-matrix }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -28,10 +31,40 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Read .github/ci.yaml
+        id: read-ci-config
+        if: steps.recipe.outputs.exists == 'true'
+        uses: canonical/rocks-actions/actions/read-ci-config@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
+
+      - name: Finalize scan configuration
+        id: finalize
+        env:
+          EXISTS: ${{ steps.recipe.outputs.exists }}
+          GHCR_SCAN: ${{ steps.read-ci-config.outputs.ghcr-cve-scan }}
+          BUILD_MATRIX: ${{ steps.read-ci-config.outputs.build-matrix }}
+        run: |
+          if [[ "$EXISTS" == "true" && "$GHCR_SCAN" == "true" ]] && \
+             jq -e '.include | length > 0' <<< "$BUILD_MATRIX" >/dev/null; then
+            echo "scan=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "scan=false" >> "$GITHUB_OUTPUT"
+          fi
+
   security:
-    needs: check-recipe
-    if: needs.check-recipe.outputs.exists == 'true'
-    uses: canonical/rocks-actions/.github/workflows/Security.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
+    name: Run scan for released images
+    needs: prepare
+    if: needs.prepare.outputs.scan == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.build-matrix) }}
+    uses: canonical/oci-factory/.github/workflows/Vulnerability-Scan.yaml@084077d10301b9ede9670aff60f294a0383688f4
+    with:
+      oci-image-name: ghcr.io/${{ github.repository }}/${{ matrix.name }}:${{ matrix.tag }}
+      # Vulnerability-Scan's issue job requires an undeclared ROCKSBOT_TOKEN via
+      # `secrets: inherit`, which would also expose this repository's Ubuntu Pro
+      # secrets. Failing the scan job surfaces findings without sharing secrets.
+      create-issue: false
+      trivyignore-path: ${{ matrix.directory }}/.trivyignore
     permissions:
       contents: read
       packages: read

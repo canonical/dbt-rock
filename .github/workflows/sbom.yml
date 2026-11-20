@@ -3,26 +3,109 @@ name: Generate and publish SBOM
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      image-tag:
+        description: "Published GHCR image tag to scan (defaults to the tag from .github/ci.yaml)"
+        required: false
+        type: string
+
+permissions: {}
 
 jobs:
-  sbom:
-    if: >-
-      vars.SBOM_DEPARTMENT != '' && vars.SBOM_TEAM != '' &&
-      vars.SBOM_PRODUCT_NAME != '' && vars.SBOM_NOTIFICATION_EMAIL != ''
+  prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      enabled: ${{ steps.check-vars.outputs.enabled }}
+      ref: ${{ steps.check-vars.outputs.ref }}
+      oci-matrix: ${{ steps.matrix.outputs.oci-matrix }}
+    steps:
+      - name: Check SBOM configuration
+        id: check-vars
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+          SBOM_DEPARTMENT: ${{ vars.SBOM_DEPARTMENT }}
+          SBOM_TEAM: ${{ vars.SBOM_TEAM }}
+          SBOM_PRODUCT_NAME: ${{ vars.SBOM_PRODUCT_NAME }}
+          SBOM_NOTIFICATION_EMAIL: ${{ vars.SBOM_NOTIFICATION_EMAIL }}
+        run: |
+          ref="${RELEASE_TAG:-$REF_NAME}"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [[ -n "$SBOM_DEPARTMENT" && -n "$SBOM_TEAM" && \
+                -n "$SBOM_PRODUCT_NAME" && -n "$SBOM_NOTIFICATION_EMAIL" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "::error::Set SBOM_DEPARTMENT, SBOM_TEAM, SBOM_PRODUCT_NAME, and SBOM_NOTIFICATION_EMAIL before running SBOM generation."
+            exit 1
+          else
+            echo "::warning::SBOM repository variables are not all configured; skipping SBOM generation."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out source
+        if: steps.check-vars.outputs.enabled == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ steps.check-vars.outputs.ref }}
+          persist-credentials: false
+
+      - name: Read .github/ci.yaml
+        id: read-ci-config
+        if: steps.check-vars.outputs.enabled == 'true'
+        uses: canonical/rocks-actions/actions/read-ci-config@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
+
+      - name: Build OCI SBOM matrix
+        id: matrix
+        if: steps.check-vars.outputs.enabled == 'true'
+        env:
+          BUILD_MATRIX: ${{ steps.read-ci-config.outputs.build-matrix }}
+          IMAGE_TAG_OVERRIDE: ${{ inputs.image-tag }}
+        run: |
+          oci_matrix=$(jq -c --arg override "$IMAGE_TAG_OVERRIDE" '
+            {
+              include: [
+                .include[] as $img
+                | ("amd64", "arm64") as $arch
+                | {
+                    name: $img.name,
+                    tag: (if $override != "" then $override else $img.tag end),
+                    architecture: $arch
+                  }
+              ]
+            }
+          ' <<< "$BUILD_MATRIX")
+          echo "oci-matrix=$oci_matrix" >> "$GITHUB_OUTPUT"
+
+  sbom-source:
+    needs: prepare
+    if: needs.prepare.outputs.enabled == 'true'
+    # Canonical's SBOM service (sbom-request.canonical.com) is only reachable
+    # from Canonical's private-endpoint self-hosted runners.
+    runs-on: [self-hosted-linux-amd64-noble-private-endpoint-medium]
+    timeout-minutes: 720
     permissions:
       contents: read
     steps:
       - name: Check out release source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ needs.prepare.outputs.ref }}
           persist-credentials: false
 
       - name: Create source archive
-        run: git archive --format=tar.gz --output "$RUNNER_TEMP/dbt-rock.tar.gz" "$GITHUB_SHA"
+        id: archive
+        run: |
+          commit_id=$(git rev-parse HEAD)
+          git archive --format=tar.gz --output "$RUNNER_TEMP/dbt-rock.tar.gz" HEAD
+          echo "commit-id=$commit_id" >> "$GITHUB_OUTPUT"
 
       - name: Generate and publish source SBOM
+        id: generate-sboms
+        timeout-minutes: 720
         uses: canonical/cs-github-actions/generate-sboms@main # zizmor: ignore[unpinned-uses]
         with:
           department: ${{ vars.SBOM_DEPARTMENT }}
@@ -30,6 +113,83 @@ jobs:
           product-name: ${{ vars.SBOM_PRODUCT_NAME }}
           notification-email: ${{ vars.SBOM_NOTIFICATION_EMAIL }}
           source-code-file: ${{ runner.temp }}/dbt-rock.tar.gz
-          source-code-commit-id: ${{ github.sha }}
+          source-code-commit-id: ${{ steps.archive.outputs.commit-id }}
           source-code-format: tar
           source-code-compression: gz
+
+      - name: Upload source SBOM reports
+        if: always() && steps.generate-sboms.outputs.results-location != ''
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v4
+        with:
+          name: sbom-source
+          path: ${{ steps.generate-sboms.outputs.results-location }}
+          retention-days: 30
+
+  sbom-oci:
+    needs: prepare
+    if: needs.prepare.outputs.enabled == 'true'
+    runs-on: [self-hosted-linux-amd64-noble-private-endpoint-medium]
+    timeout-minutes: 720
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.oci-matrix) }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Install skopeo
+        run: |
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq skopeo jq
+          fi
+
+      - name: Fetch published rock image (${{ matrix.architecture }})
+        id: fetch-rock
+        env:
+          REGISTRY_REPO: ghcr.io/${{ github.repository }}
+          IMAGE_NAME: ${{ matrix.name }}
+          IMAGE_TAG: ${{ matrix.tag }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image_ref="${REGISTRY_REPO}/${IMAGE_NAME}:${IMAGE_TAG}"
+          # generate-sboms requires a docker-save archive with a .tar extension.
+          image_file="${RUNNER_TEMP}/${IMAGE_NAME}-${ARCHITECTURE}.tar"
+
+          digest=$(skopeo inspect \
+            --override-os linux --override-arch "$ARCHITECTURE" \
+            --creds "${REGISTRY_USER}:${REGISTRY_TOKEN}" \
+            "docker://${image_ref}" | jq -r '.Digest')
+          test -n "$digest" && test "$digest" != "null"
+
+          skopeo copy \
+            --override-os linux --override-arch "$ARCHITECTURE" \
+            --src-creds "${REGISTRY_USER}:${REGISTRY_TOKEN}" \
+            "docker://${image_ref}" \
+            "docker-archive:${image_file}:${image_ref}"
+
+          echo "image-file=$image_file" >> "$GITHUB_OUTPUT"
+          echo "image-digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Generate and publish OCI image SBOM (${{ matrix.architecture }})
+        id: generate-sboms
+        timeout-minutes: 720
+        uses: canonical/cs-github-actions/generate-sboms@main # zizmor: ignore[unpinned-uses]
+        with:
+          department: ${{ vars.SBOM_DEPARTMENT }}
+          team: ${{ vars.SBOM_TEAM }}
+          product-name: "${{ vars.SBOM_PRODUCT_NAME }}-${{ matrix.architecture }}"
+          notification-email: ${{ vars.SBOM_NOTIFICATION_EMAIL }}
+          oci-image-file: ${{ steps.fetch-rock.outputs.image-file }}
+          oci-image-digest: ${{ steps.fetch-rock.outputs.image-digest }}
+
+      - name: Upload OCI SBOM reports (${{ matrix.architecture }})
+        if: always() && steps.generate-sboms.outputs.results-location != ''
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v4
+        with:
+          name: sbom-oci-${{ matrix.name }}-${{ matrix.architecture }}
+          path: ${{ steps.generate-sboms.outputs.results-location }}
+          retention-days: 30

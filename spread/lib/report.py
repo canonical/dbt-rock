@@ -10,7 +10,7 @@ def report(task: str, output: Path) -> None:
     status = "PASS" if (output / "passed").exists() else "FAIL (or incomplete)"
     sections = [f"### dbt integration: {html.escape(task)} - {status}\n"]
     logs = sorted(output.rglob("*.log")) + sorted(output.rglob("run_results*.json"))
-    budget = 220_000
+    budget = 180_000
     if not logs:
         sections.append("No logs were produced; check the Spread prepare/debug output.\n")
     for path in logs:

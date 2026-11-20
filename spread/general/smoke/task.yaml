@@ -17,6 +17,10 @@ execute: |
   done
   run_logged docker run --rm --network none --entrypoint dbt "$DBT_IMAGE" --help
 
+  # Exercise the default Pebble entrypoint (`pebble enter`) without --entrypoint.
+  run_logged docker run --rm --network none "$DBT_IMAGE" version
+  run_logged docker run --rm --network none "$DBT_IMAGE" exec dbt --version
+
   if run_logged docker run --rm --network none --entrypoint dbt "$DBT_IMAGE" invalid-command; then
     echo "An invalid dbt command unexpectedly succeeded." >&2
     exit 1

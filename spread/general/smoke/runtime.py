@@ -78,3 +78,41 @@ print(f"pyodbc driver manager: {pyodbc.drivers()=}")
 for command in (["odbcinst", "-j"], ["isql", "--version"]):
     result = subprocess.run(command, check=True, capture_output=True, text=True)
     print(f"$ {' '.join(command)}\n{result.stdout.strip()}")
+
+# Build-only ensurepip and bundled pip/setuptools wheels must not ship in the rock.
+for excluded in ("/usr/lib/python3.14/ensurepip", "/usr/share/python-wheels"):
+    assert not Path(excluded).exists(), f"{excluded} must not be primed into the rock"
+
+# Chisel and dpkg manifests must record all staged slices and non-chiseled debs.
+chisel_manifest = Path("/var/lib/chisel/manifest.wall")
+assert chisel_manifest.is_file() and chisel_manifest.stat().st_size > 0
+expected_odbc_debs = {
+    "libodbc2",
+    "libodbcinst2",
+    "odbcinst",
+    "unixodbc",
+    "unixodbc-common",
+}
+status_dir = Path("/var/lib/dpkg/status.d")
+assert {p.name for p in status_dir.iterdir()} == expected_odbc_debs
+for pkg in sorted(expected_odbc_debs):
+    control = (status_dir / pkg).read_text()
+    assert f"Package: {pkg}\n" in control and "Version: " in control, control
+    assert "Status: install ok installed" in control, control
+
+dpkg_query = Path("/usr/share/rocks/dpkg.query").read_text()
+assert dpkg_query.startswith("# os-release\n") and "\n# dpkg-query\n" in dpkg_query
+recorded_pkgs = {
+    line.split(",")[1]
+    for line in dpkg_query.split("\n# dpkg-query\n", 1)[1].splitlines()
+    if line.startswith("ii,")
+}
+required_recorded = expected_odbc_debs | {
+    "base-files",
+    "git",
+    "libpq5",
+    "openssh-client",
+    "python3.14-minimal",
+}
+assert required_recorded <= recorded_pkgs, required_recorded - recorded_pkgs
+print(f"Security manifests verified: {len(recorded_pkgs)} packages in dpkg.query")

@@ -18,8 +18,9 @@ rockcraft test
 ```
 
 The Spread integration suite runs smoke checks, an offline parse for each
-adapter, `dbt deps` from git packages over HTTPS and SSH, and a full build against a PostgreSQL
-container. See [TESTING.md](TESTING.md) for individual task commands. Pinned
+adapter, `dbt deps` from dbt Hub and git packages over HTTPS and SSH, and full
+end-to-end builds against PostgreSQL and Apache Spark Thrift Server containers.
+See [TESTING.md](TESTING.md) for individual task commands. Pinned
 package versions are listed in [rockcraft.yaml](rockcraft.yaml) and updated
 through Renovate pull requests.
 
@@ -30,6 +31,7 @@ GitHub Actions builds and tests a non-Pro rock for pull requests targeting
 `main`, `v*` tags, and manual runs use the Canonical Rock pipeline to build
 Ubuntu Pro images; these runs require the Pro secrets described in
 [TESTING.md](TESTING.md) and publish the Pro rock to GHCR. Reposcan scans the source and workflows;
-Canonical's SBOM action submits the source archive for SBOM generation on
-published GitHub releases. Configure the SBOM repository variables described
+Canonical's SBOM action submits the source archive and published multi-arch OCI
+images for SBOM generation on published GitHub releases (or manual dispatch).
+Configure the SBOM repository variables described
 in [TESTING.md](TESTING.md) before publishing a release.

@@ -151,23 +151,21 @@ rockcraft pack --pro esm-apps,esm-infra
 
 ```
 spread.yaml                    # backend + suite: installs docker, loads the rock
-spread/lib/                    # command logging and bounded job-summary reports
+spread/lib/                    # command logging, artifact verification, and job-summary reports
 spread/general/
-├── smoke/                     # CLI, package pins, plugin loading, TLS, git, non-root user
-├── adapters/                  # network-disabled parsing with 5 adapters
-├── deps/                      # `dbt deps` installs git packages over HTTPS and SSH
-└── postgres/
-    ├── task.yaml              # starts PostgreSQL, runs dbt in the rock, checks results
-    ├── verify.py              # asserts actual dbt execution sets and result statuses
-    ├── init/01-raw-data.sql   # source tables (raw.customers, raw.orders)
-    ├── shop/                  # dbt project, mounted read-only into the rock
-    │   ├── dbt_project.yml
-    │   ├── profiles.yml
-    │   ├── macros/            # cents_to_dollars
-    │   ├── seeds/             # order_statuses.csv
-    │   ├── models/staging/    # sources, stg_customers, stg_orders (views)
-    │   ├── models/marts/      # customer_orders (table)
-    │   └── tests/             # singular data test
+├── smoke/                     # Pebble entrypoint, CLI, pins, plugins, TLS, git, security manifests
+├── adapters/                  # network-disabled parsing with all 6 adapters + Spark client errors
+├── deps/                      # `dbt deps` from dbt Hub + git over HTTPS, SSH key, and SSH_AUTH_SOCK
+├── postgres/
+│   ├── task.yaml              # starts PostgreSQL, runs dbt in the rock, checks results
+│   ├── init/01-raw-data.sql   # source tables (raw.customers, raw.orders)
+│   ├── shop/                  # dbt project (views, table, SCD2 snapshot, source freshness, tests)
+│   └── expected/customer_orders.csv
+└── spark/
+    ├── task.yaml              # starts Apache Spark Thrift Server, runs dbt-spark end-to-end
+    ├── query.py               # runs SQL and exports deterministic CSV via PyHive + thrift
+    ├── init/01-raw-data.sql   # Parquet source tables (raw.customers, raw.orders)
+    ├── shop/                  # dbt-spark project (views, Parquet table, incremental model, tests)
     └── expected/customer_orders.csv
 ```
 
@@ -181,18 +179,20 @@ local or CI test environment.
 2. Runs the rock with `shop/` mounted read-only. dbt writes `target/` and
    `logs/` to a writable `output/` directory, because the rock runs as a
    non-root user.
-3. Runs `dbt debug` (including its git check), `seed`, `run`, `test` and
-   `docs generate`.
-4. Verifies that `run_results.json` contains exactly the expected executed
-   seeds, models and tests, with no skipped, missing or failed nodes. Checks
-   catalog relations and columns, and generated HTML documentation.
+3. Runs `dbt debug` (including its git check), `source freshness`, `seed`,
+   `run`, `snapshot`, `test` and `docs generate`.
+4. Verifies that `sources.json` and `run_results.json` contain the expected
+   freshness, seeds, models, snapshots and tests, with no skipped, missing or
+   failed nodes. Checks catalog relations and columns, and generated HTML
+   documentation.
 5. Rejects an incorrect PostgreSQL password, checking both dbt's exit status
    and the authentication error.
 6. Exports `analytics.customer_orders` as CSV and diffs it against
    `expected/customer_orders.csv`.
 7. Runs `dbt build` again to check that re-running is idempotent, then diffs
-   again. Introduces an invalid order status and requires the relationship
-   test to fail for exactly that row before restoring it.
+   again. Updates a customer row to verify SCD Type 2 history tracking in
+   `dbt snapshot`, and introduces an invalid order status requiring the
+   relationship test to fail for exactly that row before restoring it.
 8. Adds a completed order for a customer who previously had none, rebuilds,
    and asserts the updated revenue and order count. Removes the order,
    runs `dbt build --full-refresh`, and compares the original CSV again.
@@ -200,11 +200,30 @@ local or CI test environment.
 To change the scenario, edit the SQL/dbt files and update the expected CSV.
 Nothing is generated at test time.
 
+## The Spark task
+
+Starts `apache/spark:3.5.7` (`HiveThriftServer2` in `local[2]` mode with an
+embedded Derby metastore and Parquet warehouse) on a dedicated Docker network
+on both `amd64` and `arm64`:
+
+1. Loads `raw.customers` and `raw.orders` Parquet tables via `query.py`, using
+   the rock's own `PyHive` + `thrift` client over SASL `PLAIN`.
+2. Runs `dbt debug`, `seed`, `run` (staging views, a `customer_orders` Parquet
+   table, and an append-strategy `completed_order_ledger` incremental Parquet
+   model), `test`, and `docs generate`, verifying all dbt artifacts.
+3. Verifies connection failure handling against a closed Thrift port, diffs
+   `analytics.customer_orders` against `expected/customer_orders.csv`, and
+   checks that re-running `dbt build` keeps the incremental ledger idempotent.
+4. Injects an invalid order status to verify negative relationship-test failure,
+   appends a new completed order to verify incremental `is_incremental()` append
+   plus mart recalculation, and resets with `dbt build --full-refresh`.
+
 ## The deps task
 
-Copies a small project to a writable directory, then runs `dbt deps` to clone
-two packages with the rock's git:
+Copies a small project to a writable directory, then runs `dbt deps` to install
+three packages across all supported source types:
 
+- `godatadriven/dbt_date` (`0.10.1`) from the dbt Package Hub (`hub.getdbt.com`);
 - `dbt-labs/dbt-utils` at a pinned tag over HTTPS from GitHub;
 - `ssh_pkg` (in `deps/ssh_pkg/`) over SSH, as `git@gitserver:ssh_pkg.git`, from
   a disposable `ubuntu:24.04` container started by `gitserver.sh`. That
@@ -213,24 +232,27 @@ two packages with the rock's git:
 The rock's own `ssh-keygen` creates the client key, so the key belongs to the
 rock's user. Before `dbt deps`, the task checks that `git ls-remote` over SSH
 fails with "Host key verification failed" when `known_hosts` holds the wrong
-key, and then lists the `v1.0.0` tag with the correct one. The key,
-`known_hosts`, `StrictHostKeyChecking yes` and `BatchMode yes` are set in a file
-mounted at `/etc/ssh/ssh_config.d/dbt.conf`.
+key, lists the `v1.0.0` tag with the mounted `/etc/ssh/ssh_config.d/dbt.conf`
+key configuration, and also verifies `SSH_AUTH_SOCK` agent forwarding without
+mounting the private key into the container.
 
-The task parses the project and checks that both packages are pinned to commits
-in `package-lock.yml` and that their macros and the dbt-utils generic test are
-used. It then removes the installed packages and reinstalls them from
-`package-lock.yml`, which must not change. The SSH server's log is added to the
-job summary. This task needs network access to GitHub, the Ubuntu archive and
-Docker Hub.
+The task parses the project and checks that `package-lock.yml` pins both git
+commits and the Hub package version, and that macros from all three packages
+and the dbt-utils generic test are used. It then removes `dbt_packages/` and
+reinstalls from `package-lock.yml`, which must not change. The SSH server's log
+is added to the job summary.
 
 ## Other adapter coverage and runtime dependencies
 
-The smoke task checks the exact package versions pinned in `rockcraft.yaml`,
-loads all six adapter plugins and their bundled macro directories, verifies
-the runtime is non-root, and checks Python's TLS trust store. It also checks
-CLI help and the exit status for an invalid command. Command pipelines preserve
-dbt failures rather than hiding them behind `tee`.
+The smoke task exercises the default Pebble entrypoint (`pebble enter`), checks
+the exact package versions pinned in `rockcraft.yaml`, loads all six adapter
+plugins and their bundled macro directories, verifies the runtime is non-root,
+checks Python's TLS trust store, and verifies that Chisel/dpkg security
+manifests (`/var/lib/chisel/manifest.wall`, `/var/lib/dpkg/status.d/*`, and
+`/usr/share/rocks/dpkg.query`) are populated while build-only `ensurepip` and
+`python-wheels` are excluded. It also checks CLI help and the exit status for
+an invalid command. Command pipelines preserve dbt failures rather than hiding
+them behind `tee`.
 
 The adapters task runs a read-only miniature project through
 `dbt parse --no-partial-parse` for all six adapters, with Docker networking
@@ -247,12 +269,12 @@ that message fails the task.
 
 | Adapter | Current coverage | Further end-to-end testing |
 |---------|------------------|----------------------------|
-| PostgreSQL | Full local database scenario | More PostgreSQL versions and incremental-model scenarios |
+| PostgreSQL | Full local database scenario (views, table, SCD2 snapshot, source freshness, tests, docs) | Additional PostgreSQL versions and TLS/auth modes |
 | Snowflake | Plugin loading and offline parse | Dedicated account/warehouse and restricted CI credentials |
 | BigQuery | Plugin loading and offline parse | Dedicated GCP project/dataset and restricted CI credentials |
 | Redshift | Plugin loading and offline parse | Dedicated Redshift service; PostgreSQL is not a substitute for its SQL semantics |
 | Athena | Plugin loading and offline parse | AWS Athena, Glue and S3 resources with restricted CI credentials |
-| Spark | Offline parse; thrift and odbc client paths reach the network/driver layer | A local Spark Thrift server can run without cloud credentials; verify server-image support on both architectures |
+| Spark | Full local Thrift server scenario (seed, views, Parquet table, incremental model, tests, docs); offline odbc driver-manager check | Databricks HTTP/ODBC endpoints with vendor ODBC driver and restricted CI credentials |
 
 dbt-spark is installed with the `PyHive` and `odbc` extras, so the `thrift`,
 `http` and `odbc` methods are available. The smoke task checks that dbt-spark
@@ -328,15 +350,20 @@ Kerberos authentication may need Kerberos/SASL libraries that are not included.
 - The `reposcan` workflow scans the repository and uploads SARIF findings to
   GitHub code scanning when repository permissions allow it. Error-level
   findings fail the workflow; results are also available as a workflow artifact.
-- The threat monitor scans released GHCR images. It skips the scan with a
-  warning if the checked-out revision has no `rockcraft.yaml`. Once a recipe
-  exists, the configured image must be available in GHCR. The pinned upstream
-  security workflow does not grant its scan job `issues: write`, so creating
-  vulnerability issues requires an upstream permissions fix.
-- The `sbom` workflow runs on published GitHub releases and submits a source
-  archive to Canonical's SBOM service. Set these repository variables to
-  enable it: `SBOM_DEPARTMENT`, `SBOM_TEAM`, `SBOM_PRODUCT_NAME`, and
+- The threat monitor scans released GHCR images directly with OCI Factory's
+  `Vulnerability-Scan` workflow. It skips the scan with a warning if the
+  checked-out revision has no `rockcraft.yaml`. Once a recipe exists, the
+  configured image must be available in GHCR; unsuppressed `HIGH`/`CRITICAL` or
+  KEV findings fail the workflow and render a summary table.
+- The `sbom` workflow runs on published GitHub releases (and `workflow_dispatch`)
+  on Canonical's private-endpoint self-hosted runners
+  (`self-hosted-linux-amd64-noble-private-endpoint-medium`), submitting both
+  the source archive and the published `amd64` and `arm64` GHCR rock images to
+  Canonical's SBOM service (`sbom-request.canonical.com`) and uploading the
+  downloaded SBOM reports as workflow artifacts. Set these repository variables
+  to enable it: `SBOM_DEPARTMENT`, `SBOM_TEAM`, `SBOM_PRODUCT_NAME`, and
   `SBOM_NOTIFICATION_EMAIL`. The department and team must be accepted by the
-   SBOM service. Also allow this repository to use the private
-   `canonical/cs-github-actions` repository in GitHub Actions settings. Until
-   all four variables are set, the release workflow is skipped.
+  SBOM service. Also allow this repository to use the private
+  `canonical/cs-github-actions` repository and the private-endpoint runner
+  group in GitHub Actions settings. Until all four variables are set, release
+  runs skip SBOM submission with a warning.

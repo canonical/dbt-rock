@@ -6,6 +6,7 @@ profile: shop
 model-paths: ["models"]
 macro-paths: ["macros"]
 seed-paths: ["seeds"]
+snapshot-paths: ["snapshots"]
 test-paths: ["tests"]
 
 flags:
