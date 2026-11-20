@@ -43,7 +43,7 @@ suites:
 
 exclude:
   - .git
-  - "*.rock"
+  # Do not exclude *.rock: Spread transfers $CRAFT_ARTIFACT into the worker.
   - .craft-spread*
   - .spread-reuse*
   - bundles
