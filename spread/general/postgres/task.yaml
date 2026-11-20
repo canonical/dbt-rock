@@ -152,7 +152,7 @@ execute: |
   else
     test "$?" -eq 1
   fi
-  grep -F "SSL off" output/commands.log
+  grep -E "no encryption|SSL off" output/commands.log
 
   if DBT_TEST_SSLROOTCERT=/tls/wrong-ca.crt run_logged dbt debug --connection; then
     echo "dbt unexpectedly trusted a server certificate from an unknown CA." >&2
@@ -212,7 +212,7 @@ execute: |
   touch output/passed
 
 debug: |
-  if ! docker logs "$PG_CONTAINER"; then echo "PostgreSQL container logs unavailable."; fi
+  if ! docker logs "$PG_CONTAINER" | tail -n 200; then echo "PostgreSQL container logs unavailable."; fi
   if [ -f output/commands.log ]; then cat output/commands.log; fi
   if [ -f output/logs/dbt.log ]; then tail -n 200 output/logs/dbt.log; fi
 

@@ -2,6 +2,11 @@ name: Threat monitor
 
 on:
   workflow_dispatch:
+    inputs:
+      image-tag:
+        description: "Specific GHCR image tag to scan (defaults to all published release/edge tags)"
+        required: false
+        type: string
   schedule:
     - cron: "0 1 * * *"
 
@@ -12,9 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
     outputs:
       scan: ${{ steps.finalize.outputs.scan }}
-      build-matrix: ${{ steps.read-ci-config.outputs.build-matrix }}
+      scan-matrix: ${{ steps.finalize.outputs.scan-matrix }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -40,14 +46,40 @@ jobs:
         id: finalize
         env:
           EXISTS: ${{ steps.recipe.outputs.exists }}
+          EVENT_NAME: ${{ github.event_name }}
           GHCR_SCAN: ${{ steps.read-ci-config.outputs.ghcr-cve-scan }}
           BUILD_MATRIX: ${{ steps.read-ci-config.outputs.build-matrix }}
+          REPO: ${{ github.repository }}
+          IMAGE_TAG_OVERRIDE: ${{ inputs.image-tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "$EXISTS" == "true" && "$GHCR_SCAN" == "true" ]] && \
-             jq -e '.include | length > 0' <<< "$BUILD_MATRIX" >/dev/null; then
-            echo "scan=true" >> "$GITHUB_OUTPUT"
-          else
+          if [[ "$EXISTS" != "true" || "$GHCR_SCAN" != "true" ]] || \
+             ! jq -e '.include | length > 0' <<< "$BUILD_MATRIX" >/dev/null; then
             echo "scan=false" >> "$GITHUB_OUTPUT"
+            echo 'scan-matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          name=$(jq -r '.include[0].name' <<< "$BUILD_MATRIX")
+          default_tag=$(jq -r '.include[0].tag' <<< "$BUILD_MATRIX")
+          directory=$(jq -r '.include[0].directory' <<< "$BUILD_MATRIX")
+          tags_json=$(python3 .github/scripts/release_tags.py scan-tags \
+            --recipe rockcraft.yaml \
+            --repo "$REPO" \
+            --image "$name" \
+            --default-tag "$default_tag" \
+            --override-tag "$IMAGE_TAG_OVERRIDE")
+          scan_matrix=$(jq -c --arg name "$name" --arg dir "$directory" \
+            '{include: [ .[] | {name: $name, tag: ., directory: $dir} ]}' <<< "$tags_json")
+          if jq -e '.include | length > 0' <<< "$scan_matrix" >/dev/null; then
+            echo "scan=true" >> "$GITHUB_OUTPUT"
+            echo "scan-matrix=$scan_matrix" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "schedule" ]]; then
+            echo "::error::No published GHCR images found to scan."
+            exit 1
+          else
+            echo "::warning::No published GHCR images found to scan yet; skipping scan."
+            echo "scan=false" >> "$GITHUB_OUTPUT"
+            echo 'scan-matrix={"include":[]}' >> "$GITHUB_OUTPUT"
           fi
 
   security:
@@ -56,8 +88,8 @@ jobs:
     if: needs.prepare.outputs.scan == 'true'
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare.outputs.build-matrix) }}
-    uses: canonical/oci-factory/.github/workflows/Vulnerability-Scan.yaml@084077d10301b9ede9670aff60f294a0383688f4
+      matrix: ${{ fromJSON(needs.prepare.outputs.scan-matrix) }}
+    uses: canonical/oci-factory/.github/workflows/Vulnerability-Scan.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
     with:
       oci-image-name: ghcr.io/${{ github.repository }}/${{ matrix.name }}:${{ matrix.tag }}
       # Vulnerability-Scan's issue job requires an undeclared ROCKSBOT_TOKEN via
@@ -68,3 +100,21 @@ jobs:
     permissions:
       contents: read
       packages: read
+
+  vulnerability-diagnostics:
+    needs: [security]
+    if: ${{ !cancelled() && needs.security.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Download vulnerability reports
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v4
+        with:
+          pattern: "*.vulnerability-report.json"
+          path: vulnerability-reports
+      - name: Print vulnerability findings
+        run: python3 .github/scripts/report-vulnerabilities.py vulnerability-reports

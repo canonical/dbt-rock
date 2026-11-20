@@ -6,11 +6,31 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  schedule:
+    # Weekly Pro rebuild on Monday to incorporate Ubuntu 26.04 and ESM updates.
+    - cron: "0 7 * * 1"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish built rock to GHCR (only applies on main or v* tags)"
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
 jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run integration helper and script unit tests
+        run: python3 -m unittest discover -s tests/integration -p 'test_*.py' -v
+
   validate-pr:
     if: github.event_name == 'pull_request'
     uses: canonical/rocks-actions/.github/workflows/Validate.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
@@ -19,7 +39,7 @@ jobs:
 
   build-pr:
     needs: validate-pr
-    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
     with:
       rock-repo: ${{ github.event.pull_request.head.repo.full_name }}
       rock-repo-commit: ${{ github.event.pull_request.head.sha }}
@@ -38,7 +58,7 @@ jobs:
 
   test-pr:
     needs: build-pr
-    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
     with:
       oci-archive-name: dbt-pr
     permissions:
@@ -56,8 +76,15 @@ jobs:
   check-release-config:
     needs: validate-release
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
+    outputs:
+      upload-tags: ${{ steps.tags.outputs.upload-tags }}
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
       - name: Check release configuration
         env:
           BUILD_MATRIX: ${{ needs.validate-release.outputs.build-matrix }}
@@ -76,11 +103,23 @@ jobs:
             exit 1
           fi
 
+      - name: Validate tag and compute upload tags
+        id: tags
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tags=$(python3 .github/scripts/release_tags.py upload-tags \
+            --recipe rockcraft.yaml \
+            --ref "$REF" \
+            --ref-name "$REF_NAME")
+          echo "upload-tags=$tags" >> "$GITHUB_OUTPUT"
+
   build-release:
     needs: [validate-release, check-release-config]
     strategy:
       matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
-    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
     with:
       rock-repo: ${{ github.repository }}
       rock-repo-commit: ${{ github.sha }}
@@ -103,7 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
-    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
     with:
       oci-archive-name: ${{ matrix.artifact-name }}
     secrets:
@@ -118,11 +157,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Download vulnerability reports
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v4
         with:
           pattern: "*.vulnerability-report.json"
           path: vulnerability-reports
@@ -130,8 +169,10 @@ jobs:
         run: python3 .github/scripts/report-vulnerabilities.py vulnerability-reports
 
   upload-release:
-    needs: [validate-release, test-release]
-    if: needs.validate-release.outputs.ghcr-upload == 'true'
+    needs: [validate-release, check-release-config, test-release, unit-tests]
+    if: >-
+      needs.validate-release.outputs.ghcr-upload == 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.publish)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -143,10 +184,10 @@ jobs:
       # This repository publishes them to GHCR as an interim measure, approved
       # until the rock store is available.
       - name: Upload rock to GHCR
-        uses: canonical/oci-factory/.github/actions/upload-rock@084077d10301b9ede9670aff60f294a0383688f4
+        uses: canonical/oci-factory/.github/actions/upload-rock@084077d10301b9ede9670aff60f294a0383688f4 # main
         with:
           artifact_name: ${{ matrix.artifact-name }}
-          tags: ${{ matrix.tag }}
+          tags: ${{ needs.check-release-config.outputs.upload-tags }}
           name: ${{ matrix.name }}
           registry: ghcr.io/${{ github.repository }}
           username: ${{ github.actor }}

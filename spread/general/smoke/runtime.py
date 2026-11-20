@@ -7,6 +7,7 @@ import ssl
 import subprocess
 import sys
 
+import dbt
 from dbt.adapters.factory import FACTORY
 import yaml
 
@@ -14,9 +15,16 @@ import yaml
 assert os.geteuid() != 0, "The rock must run as a non-root user"
 print(f"Runtime: Python {sys.version}; uid={os.geteuid()}")
 
+dbt_root = Path(dbt.__file__).parent
+for required_dir in (
+    dbt_root / "include/global_project/tests",
+    dbt_root / "include/global_project/macros/materializations/tests",
+):
+    assert required_dir.is_dir(), f"Missing dbt runtime directory: {required_dir}"
+
 recipe = yaml.safe_load(Path("/rockcraft.yaml").read_text())
 for requirement in recipe["parts"]["dbt"]["python-packages"]:
-    match = re.fullmatch(r"(dbt-[a-z]+)(?:\[[^\]]*\])?==(.+)", requirement)
+    match = re.fullmatch(r"(dbt-[a-z0-9_-]+)(?:\[[^\]]*\])?==(.+)", requirement)
     assert match, f"Update this check for requirement {requirement!r}"
     package, expected = match.groups()
     actual = importlib.metadata.version(package)
@@ -79,9 +87,31 @@ for command in (["odbcinst", "-j"], ["isql", "--version"]):
     result = subprocess.run(command, check=True, capture_output=True, text=True)
     print(f"$ {' '.join(command)}\n{result.stdout.strip()}")
 
-# Build-only ensurepip and bundled pip/setuptools wheels must not ship in the rock.
-for excluded in ("/usr/lib/python3.14/ensurepip", "/usr/share/python-wheels"):
+# Build-only tools, stdlib test/doc suites, and unused CLI tools must not ship.
+for excluded in (
+    "/usr/lib/python3.14/ensurepip",
+    "/usr/share/python-wheels",
+    "/usr/lib/python3.14/pydoc_data",
+    "/usr/lib/python3.14/test",
+    "/usr/bin/py3clean",
+    "/usr/bin/py3compile",
+    "/usr/bin/py3versions",
+    "/usr/bin/scp",
+    "/usr/bin/sftp",
+    "/usr/bin/ssh-keyscan",
+    "/usr/bin/iusql",
+    "/usr/lib/python3.14/site-packages/test",
+    "/usr/lib/python3.14/site-packages/_distutils_hack",
+):
     assert not Path(excluded).exists(), f"{excluded} must not be primed into the rock"
+
+for excluded_pkg in ("pip", "setuptools", "wheel", "pkg-resources"):
+    try:
+        importlib.metadata.version(excluded_pkg)
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    else:
+        raise AssertionError(f"Build-only package {excluded_pkg} must not be installed")
 
 # Chisel and dpkg manifests must record all staged slices and non-chiseled debs.
 chisel_manifest = Path("/var/lib/chisel/manifest.wall")
@@ -115,4 +145,6 @@ required_recorded = expected_odbc_debs | {
     "python3.14-minimal",
 }
 assert required_recorded <= recorded_pkgs, required_recorded - recorded_pkgs
+ghost_pkgs = {"python3-pip-whl", "python3-setuptools-whl", "python3.14-venv"}
+assert not (ghost_pkgs & recorded_pkgs), f"Unexpected build-only packages in dpkg.query: {ghost_pkgs & recorded_pkgs}"
 print(f"Security manifests verified: {len(recorded_pkgs)} packages in dpkg.query")

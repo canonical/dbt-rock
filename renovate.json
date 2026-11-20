@@ -11,6 +11,11 @@
       "groupName": "dbt packages"
     },
     {
+      "matchManagers": ["pip_requirements"],
+      "matchFileNames": ["constraints.txt"],
+      "groupName": "Python transitive constraints"
+    },
+    {
       "matchManagers": ["github-actions"],
       "groupName": "GitHub Actions"
     }

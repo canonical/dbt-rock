@@ -10,20 +10,21 @@ def report(task: str, output: Path) -> None:
     status = "PASS" if (output / "passed").exists() else "FAIL (or incomplete)"
     sections = [f"### dbt integration: {html.escape(task)} - {status}\n"]
     logs = sorted(output.rglob("*.log")) + sorted(output.rglob("run_results*.json"))
-    budget = 180_000
+    budget = 140_000
     if not logs:
         sections.append("No logs were produced; check the Spread prepare/debug output.\n")
     for path in logs:
-        text = path.read_text(errors="replace")
-        # GitHub limits a single step summary to 1 MiB. Keep console output and
-        # the end of debug logs without exceeding that limit across the tasks.
+        raw = path.read_bytes()
+        # GitHub limits a single step summary to 1 MiB across all tasks.
+        # Truncate raw bytes before HTML escaping so entities are never split.
         limit = 48_000 if path.name == "commands.log" else 8_000
-        text = html.escape(text)
         limit = min(limit, budget)
-        if len(text.encode()) > limit:
-            text = "[earlier output truncated]\n" + text.encode()[-limit:].decode(
-                errors="replace"
-            )
+        if len(raw) > limit:
+            prefix = "[earlier output truncated]\n"
+            raw = raw[-limit:]
+        else:
+            prefix = ""
+        text = prefix + html.escape(raw.decode(errors="replace"))
         budget -= len(text.encode())
         sections.append(
             f"<details><summary>{html.escape(str(path.relative_to(output)))}</summary>"

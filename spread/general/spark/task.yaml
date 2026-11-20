@@ -77,7 +77,7 @@ execute: |
   verify docs
 
   if DBT_TEST_SPARK_PORT=10001 run_logged dbt debug --connection; then
-    echo "dbt unexpectedly connected to an closed Spark Thrift port." >&2
+    echo "dbt unexpectedly connected to a closed Spark Thrift port." >&2
     exit 1
   else
     test "$?" -eq 1

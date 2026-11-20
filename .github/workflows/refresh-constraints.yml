@@ -1,0 +1,114 @@
+name: Refresh Python constraints
+
+on:
+  schedule:
+    # Weekly Monday run after Renovate so transitive pins stay up to date.
+    - cron: "30 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  refresh-constraints:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: true
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: "3.14"
+
+      - name: Install build dependencies for psycopg2 and pyodbc
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libpq-dev unixodbc-dev
+
+      - name: Resolve pinned dependencies into constraints.txt
+        run: |
+          python3 - <<'PY' > /tmp/top-pkgs.txt
+          from pathlib import Path
+          import re
+
+          in_dbt = False
+          in_pkgs = False
+          for line in Path("rockcraft.yaml").read_text(encoding="utf-8").splitlines():
+              if re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+                  in_dbt = line.strip() == "dbt:"
+                  in_pkgs = False
+                  continue
+              if in_dbt and re.match(r"^    python-packages:\s*$", line):
+                  in_pkgs = True
+                  continue
+              if in_pkgs:
+                  m = re.match(r"^      -\s+(.+?)\s*$", line)
+                  if m:
+                      print(m.group(1))
+                  elif line.strip() and not line.lstrip().startswith("#"):
+                      in_pkgs = False
+          PY
+          test -s /tmp/top-pkgs.txt
+          python3 -m venv .constraints-venv
+          . .constraints-venv/bin/activate
+          pip install --upgrade pip
+          pip install -r /tmp/top-pkgs.txt
+          python3 - <<'PY' > constraints.txt
+          import subprocess
+
+          # Top-level dbt pins live in rockcraft.yaml; thrift and psycopg2 are
+          # overridden/rebuilt in override-build; build tools are stripped.
+          excluded = {
+              "dbt-core",
+              "dbt-postgres",
+              "dbt-snowflake",
+              "dbt-bigquery",
+              "dbt-redshift",
+              "dbt-athena",
+              "dbt-spark",
+              "pip",
+              "psycopg2",
+              "psycopg2-binary",
+              "setuptools",
+              "thrift",
+              "wheel",
+          }
+          lines = subprocess.check_output(["pip", "freeze"], text=True).splitlines()
+          kept = []
+          for line in sorted(lines, key=str.lower):
+              if "==" not in line:
+                  continue
+              name = line.split("==", 1)[0].strip().lower().replace("_", "-")
+              if name not in excluded:
+                  kept.append(line)
+          print("# Auto-generated transitive Python constraints for rockcraft.yaml.")
+          for item in kept:
+              print(item)
+          PY
+          rm -rf .constraints-venv /tmp/top-pkgs.txt
+
+      - name: Create or update pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet -- constraints.txt && [ -n "$(git ls-files constraints.txt)" ]; then
+            echo "constraints.txt is already up to date."
+            exit 0
+          fi
+          branch="chore/refresh-constraints"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add constraints.txt
+          git commit -m "chore: refresh transitive Python constraints"
+          git push --force-with-lease origin "$branch"
+          if ! gh pr view "$branch" >/dev/null 2>&1; then
+            gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "chore: refresh transitive Python constraints" \
+              --body "Automated weekly refresh of \`constraints.txt\` for Python 3.14 transitive dependencies."
+          fi

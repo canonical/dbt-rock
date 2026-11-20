@@ -43,5 +43,10 @@ suites:
 
 exclude:
   - .git
+  - "*.rock"
+  - .craft-spread*
+  - .spread-reuse*
+  - bundles
+  - spread/**/output
 
 kill-timeout: 1h

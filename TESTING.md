@@ -85,20 +85,28 @@ need Ubuntu Pro secrets or publish the image. Ubuntu 26.04 runners are not
 used: their `sudo` (sudo-rs) drops the `CI` variable when the pack action runs
 Rockcraft, so Rockcraft tries to launch an LXD VM instead.
 
-Pushes to `main` and `v*` tags, and manual runs on them, follow the job graph of
-`canonical/rocks-actions`' `Rock.yaml` (validate, build and test, image tests,
-upload) by calling the same pinned reusable workflows. They are called
-directly for two reasons. First, `Rock.yaml` clones the repository with an
-organisation `REPO_CLONER_TOKEN`, while this workflow uses the repository's
-`GITHUB_TOKEN`, which works whether the repository is private or public.
-Second, `Rock.yaml` would also build the Pro image for pull requests, which
-cannot use the Pro secrets. The `.github/ci.yaml` configuration builds the
-image with Ubuntu Pro's `esm-apps` and `esm-infra` services and enables GHCR
-upload and CVE scanning. Release builds run the Spread suite because
-`spread.yaml` exists. While the repository is private they run on GitHub's
-Ubuntu 24.04 runners. Once it is public they use OCI Factory's default runners,
-including its self-hosted arm64 runners, like other Canonical rocks. Manual
-runs on other branches skip the release jobs.
+Pushes to `main` and `v*` tags, weekly Monday rebuilds (`schedule`), and manual
+runs on them follow the job graph of `canonical/rocks-actions`' `Rock.yaml`
+(validate, build and test, image tests, upload) by calling the same pinned
+reusable workflows, alongside the `unit-tests` job for host-side test helpers
+and release-tag scripts. They are called directly for two reasons. First,
+`Rock.yaml` clones the repository with an organisation `REPO_CLONER_TOKEN`,
+while this workflow uses the repository's `GITHUB_TOKEN`, which works whether
+the repository is private or public. Second, `Rock.yaml` would also build the
+Pro image for pull requests, which cannot use the Pro secrets. The
+`.github/ci.yaml` configuration builds the image with Ubuntu Pro's `esm-apps`
+and `esm-infra` services and enables GHCR upload and CVE scanning. Release
+builds run the Spread suite because `spread.yaml` exists. While the repository
+is private they run on GitHub's Ubuntu 24.04 runners. Once it is public they use
+OCI Factory's default runners, including its self-hosted arm64 runners, like
+other Canonical rocks. Manual runs on other branches skip the release jobs.
+
+Before pushing a release tag `v<version>`, update `version` in `rockcraft.yaml`
+to match (`check-release-config` rejects tag/recipe mismatches). Prerelease
+versions containing `-` (and `main` / weekly builds) publish
+`<version>-26.04_edge` (plus `edge` on `main`); stable tags publish
+`<version>-26.04`, `<version>`, `<major>.<minor>-26.04` / `<major>.<minor>`,
+and `latest`.
 Configure these GitHub Actions repository secrets:
 `UBUNTU_PRO_TOKEN` and `UBUNTU_PRO_ARTIFACT_PASSPHRASE`. The passphrase protects
 the Pro-enabled build artifact and must be retained for consumers that need to
@@ -251,7 +259,8 @@ commits and the Hub package version, and that macros from all three packages
 and the dbt-utils generic test are used. It then removes `dbt_packages/` and
 reinstalls from `package-lock.yml` via `SSH_AUTH_SOCK` forwarding (without
 mounting the private key), checking that `package-lock.yml` does not change.
-The SSH server's log is added to the job summary.
+The SSH server's log is added to the job summary. This task requires network
+access to `hub.getdbt.com`, GitHub, and Docker Hub.
 
 ## Other adapter coverage and runtime dependencies
 
@@ -260,10 +269,12 @@ the exact package versions pinned in `rockcraft.yaml`, loads all six adapter
 plugins and their bundled macro directories, verifies the runtime is non-root,
 checks Python's TLS trust store, and verifies that Chisel/dpkg security
 manifests (`/var/lib/chisel/manifest.wall`, `/var/lib/dpkg/status.d/*`, and
-`/usr/share/rocks/dpkg.query`) are populated while build-only `ensurepip` and
-`python-wheels` are excluded. It also checks CLI help and the exit status for
-an invalid command. Command pipelines preserve dbt failures rather than hiding
-them behind `tee`.
+`/usr/share/rocks/dpkg.query`) are populated while build-only tools
+(`pip`, `setuptools`, `wheel`, `ensurepip`, `python-wheels`, `py3clean`,
+`py3compile`), stdlib test/doc suites, unused SSH utilities (`scp`, `sftp`,
+`ssh-keyscan`), and `iusql` are excluded and absent from `dpkg.query`. It also
+checks CLI help and the exit status for an invalid command. Command pipelines
+preserve dbt failures rather than hiding them behind `tee`.
 
 The adapters task runs a read-only miniature project through
 `dbt parse --no-partial-parse` for all six adapters, with Docker networking
@@ -271,13 +282,12 @@ disabled and dummy profile values. It verifies the manifest's adapter type,
 model dependency graph, data tests and adapter macros. This exercises profile
 validation and parsing, **not database connections or query execution**.
 
-The same task also runs `dbt debug --connection` for Spark's `thrift`, `http`
-and `odbc` methods without a server. Each must fail inside the client library:
-the thrift target with a `TTransportException`, the http target with a
-`ConnectionRefusedError` from `THttpClient`, and the odbc target with
-unixODBC's `Can't open lib` error for the missing vendor driver. dbt-spark
-reports "additional dependencies" when PyHive or pyodbc cannot be imported, so
-that message fails the task.
+The same task also runs `dbt debug --connection` offline for all six adapters
+(and Spark's `thrift`, `http`, and `odbc` methods) without a server. None may
+fail with an `ImportError`, `ModuleNotFoundError`, or missing-dependency error;
+in addition, the Spark `thrift` target must fail with `TTransportException`, the
+`http` target with `ConnectionRefusedError` from `THttpClient`, and the `odbc`
+target with unixODBC's `Can't open lib` error for the missing vendor driver.
 
 | Adapter | Current coverage | Further end-to-end testing |
 |---------|------------------|----------------------------|
@@ -292,7 +302,7 @@ dbt-spark is installed with the `PyHive` and `odbc` extras, so the `thrift`,
 `http` and `odbc` methods are available. The smoke task checks that dbt-spark
 imported PyHive, thrift, thrift-sasl and pyodbc, and prints the unixODBC
 configuration (`odbcinst -j`). The rock ships the unixODBC driver manager
-(`libodbc`, `libodbcinst`, `isql`, `iusql`, `odbcinst`) and an empty
+(`libodbc`, `libodbcinst`, `isql`, `odbcinst`) and an empty
 `/etc/odbcinst.ini`, but **no vendor ODBC driver**: the Databricks/Simba Spark
 driver cannot be redistributed. Provide it in a derived image, or mount it and
 point the profile's `driver` at its library path; register DSNs by mounting
@@ -359,17 +369,26 @@ Kerberos authentication may need Kerberos/SASL libraries that are not included.
 - Enable the Renovate GitHub App for the repository. It reads `renovate.json`
    and proposes updates to the Python package pins in `rockcraft.yaml` and the
    GitHub Actions dependencies.
+- The `refresh-constraints` workflow (`workflow_dispatch` and weekly Mondays at
+  06:30 UTC) resolves transitive Python dependencies on Python 3.14 into
+  `constraints.txt` (applied automatically by `rockcraft.yaml` when present)
+  and opens a PR for review. Enable **Allow GitHub Actions to create and
+  approve pull requests** under Settings > Actions > General if you want the
+  workflow to open PRs automatically.
+- The `rock` workflow runs a scheduled Pro rebuild every Monday at 07:00 UTC to
+  incorporate Ubuntu 26.04 and ESM security patches into the edge image.
 - The `reposcan` workflow scans the repository and uploads SARIF findings to
   GitHub code scanning when repository permissions allow it. Error-level
   findings fail the workflow; results are also available as a workflow artifact.
-- The threat monitor scans released GHCR images directly with OCI Factory's
-  `Vulnerability-Scan` workflow. It skips the scan with a warning if the
-  checked-out revision has no `rockcraft.yaml`. Once a recipe exists, the
-  configured image must be available in GHCR; unsuppressed `HIGH`/`CRITICAL` or
+- The `threats` monitor scans published GHCR images (both the current edge tag
+  and published GitHub release tags, or a specific `image-tag` on manual
+  dispatch) with OCI Factory's `Vulnerability-Scan` workflow and prints failed
+  findings via `vulnerability-diagnostics`. Unsuppressed `HIGH`/`CRITICAL` or
   KEV findings fail the workflow and render a summary table.
 - The `sbom` workflow runs on published GitHub releases (`release: published`,
-  not plain tag pushes) and manual `workflow_dispatch` (once merged to `main`,
-  with an optional `image-tag` input) on Canonical's private-endpoint
+  mapping stable `vX.Y.Z` releases to `X.Y.Z-26.04` and prereleases to
+  `X.Y.Z-devN-26.04_edge`) and manual `workflow_dispatch` (once merged to
+  `main`, with an optional `image-tag` input) on Canonical's private-endpoint
   self-hosted runners (`self-hosted-linux-amd64-noble-private-endpoint-medium`),
   submitting both the source archive and each published per-architecture
   (`amd64` and `arm64`) GHCR rock image to Canonical's SBOM service

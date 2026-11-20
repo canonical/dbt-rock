@@ -1,5 +1,5 @@
 name: dbt
-version: "1.0-dev3"
+version: "1.0-dev4"
 summary: dbt-core and official dbt-labs adapters OSS v1
 description: |
   dbt (data build tool) transforms raw warehouse data into trusted data products.
@@ -60,12 +60,16 @@ parts:
       - libstdc++6_libs
       - openssl_config
       - python3_standard
-      - python3.14-venv_ensurepip
-    # ensurepip and its bundled pip/setuptools wheels are only needed in stage
-    # while building the dbt part's source distributions.
+    # Strip build-helper scripts, stdlib test/doc suites, and unused SSH binaries.
     prime:
-      - -usr/lib/python3.14/ensurepip
-      - -usr/share/python-wheels
+      - -usr/bin/py3clean
+      - -usr/bin/py3compile
+      - -usr/bin/py3versions
+      - -usr/bin/scp
+      - -usr/bin/sftp
+      - -usr/bin/ssh-keyscan
+      - -usr/lib/python3.14/pydoc_data
+      - -usr/lib/python3.14/test
 
   # unixODBC has no chisel slices, so stage its debs and keep only the
   # driver manager libraries, CLI tools, configuration, dpkg metadata, and copyrights.
@@ -99,7 +103,6 @@ parts:
       - etc/odbc.ini
       - etc/odbcinst.ini
       - usr/bin/isql
-      - usr/bin/iusql
       - usr/bin/odbcinst
       - usr/lib/*-linux-*/libodbc.so.2*
       - usr/lib/*-linux-*/libodbcinst.so.2*
@@ -122,6 +125,7 @@ parts:
       - g++
       - libpq-dev
       - python3-dev
+      - python3-pip
       - unixodbc-dev
     python-packages:
       - dbt-core==1.12.7
@@ -138,12 +142,39 @@ parts:
     # CVE-2026-66053 are fixed only in 0.24.0. thrift has no Python API breaks
     # in 0.23-0.25, so override the cap until dbt-spark allows a fixed version.
     override-build: |
+      if [ -s "$CRAFT_PART_SRC/constraints.txt" ]; then
+        export PIP_CONSTRAINT="$CRAFT_PART_SRC/constraints.txt"
+      fi
       craftctl default
+      unset PIP_CONSTRAINT
       version=$(pip show psycopg2-binary | sed -n 's/^Version: //p')
       test -n "$version"
       pip uninstall -y psycopg2-binary
       pip install --no-deps --no-binary psycopg2 "psycopg2==$version"
       pip install --no-deps "thrift==0.25.0"
+      # Remove build-only tools and non-runtime test/header/static-lib artifacts.
+      pip uninstall -y setuptools wheel || true
+      site_pkgs=""
+      for candidate in \
+        "$CRAFT_PART_INSTALL/usr/lib/python3.14/site-packages" \
+        "$CRAFT_PART_INSTALL/lib/python3.14/site-packages"; do
+        if [ -d "$candidate" ]; then
+          site_pkgs="$candidate"
+          break
+        fi
+      done
+      test -n "$site_pkgs"
+      rm -rf \
+        "$site_pkgs/test" \
+        "$site_pkgs"/setuptools* \
+        "$site_pkgs/_distutils_hack" \
+        "$site_pkgs/distutils-precedence.pth" \
+        "$site_pkgs"/wheel*
+      find "$site_pkgs" -mindepth 2 -maxdepth 4 -type d \
+        \( -name tests -o -name test \) -not -path "$site_pkgs/dbt/*" -exec rm -rf {} +
+      rm -rf "$site_pkgs/pyarrow/include" "$site_pkgs/numpy/_core/include"
+      find "$site_pkgs/numpy" -name '*.a' -delete
+      rm -f "$site_pkgs"/snowflake/connector/_internal/arrow_stream_iterator.cpython-31[123]-*.so
     stage:
       - usr/bin/dbt
       - usr/lib/python3.14/site-packages

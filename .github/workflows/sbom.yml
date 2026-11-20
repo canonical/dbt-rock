@@ -62,17 +62,26 @@ jobs:
         id: matrix
         if: steps.check-vars.outputs.enabled == 'true'
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           BUILD_MATRIX: ${{ steps.read-ci-config.outputs.build-matrix }}
           IMAGE_TAG_OVERRIDE: ${{ inputs.image-tag }}
         run: |
-          oci_matrix=$(jq -c --arg override "$IMAGE_TAG_OVERRIDE" '
+          default_tag=$(jq -r '.include[0].tag' <<< "$BUILD_MATRIX")
+          resolved_tag=$(python3 .github/scripts/release_tags.py sbom-tag \
+            --recipe rockcraft.yaml \
+            --event-name "$EVENT_NAME" \
+            --release-tag "$RELEASE_TAG" \
+            --default-tag "$default_tag" \
+            --override-tag "$IMAGE_TAG_OVERRIDE")
+          oci_matrix=$(jq -c --arg tag "$resolved_tag" '
             {
               include: [
                 .include[] as $img
                 | ("amd64", "arm64") as $arch
                 | {
                     name: $img.name,
-                    tag: (if $override != "" then $override else $img.tag end),
+                    tag: $tag,
                     architecture: $arch
                   }
               ]

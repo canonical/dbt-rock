@@ -50,6 +50,8 @@ class ReportingTests(unittest.TestCase):
         self.assertLess(len(summary.encode()), 250_000)
         self.assertIn("truncated", summary)
         self.assertIn("Remaining diagnostic files omitted", summary)
+        self.assertNotIn("[earlier output truncated]\nlt;", summary)
+        self.assertNotIn("[earlier output truncated]\ngt;", summary)
 
     def test_unwritable_summary_does_not_silently_succeed(self):
         with tempfile.TemporaryDirectory() as directory:
