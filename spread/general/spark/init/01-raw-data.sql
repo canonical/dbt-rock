@@ -1,6 +1,6 @@
 CREATE SCHEMA IF NOT EXISTS raw;
 
-CREATE TABLE raw.customers (
+CREATE TABLE IF NOT EXISTS raw.customers (
     id INT,
     first_name STRING,
     last_name STRING,
@@ -13,7 +13,7 @@ INSERT OVERWRITE TABLE raw.customers VALUES
     (3, 'Carol', 'White', 'CAROL@EXAMPLE.COM'),
     (4, 'Dan',   'Brown', 'dan.brown@example.com');
 
-CREATE TABLE raw.orders (
+CREATE TABLE IF NOT EXISTS raw.orders (
     id INT,
     customer_id INT,
     order_date STRING,

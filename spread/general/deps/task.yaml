@@ -80,21 +80,32 @@ execute: |
   grep -E "refs/tags/v1\.0\.0$" output/commands.log
 
   # Also verify SSH_AUTH_SOCK forwarding (without mounting the private key).
-  # ssh-agent checks SO_PEERCRED, so run it as the rock's _daemon_ UID (584792).
+  # Run ssh-agent in a separate network-isolated rock container so the socket
+  # is owned by _daemon_ (584792) without traversing /root (mode 0700) on CI.
   mkdir -p output/agent
   chown 584792:584792 output/agent
-  eval "$(setpriv --reuid=584792 --regid=584792 --clear-groups ssh-agent -a "$PWD/output/agent/ssh.sock" -s)"
-  printf '%s\n' "$SSH_AGENT_PID" > output/agent/agent.pid
-  setpriv --reuid=584792 --regid=584792 --clear-groups \
-    env SSH_AUTH_SOCK="$PWD/output/agent/ssh.sock" ssh-add output/ssh/client
+  docker run -d --name dbt-ssh-agent --network none \
+    -v "$PWD/output/agent":/agent \
+    --entrypoint ssh-agent "$DBT_IMAGE" -D -a /agent/ssh.sock
+  for _ in $(seq 50); do
+    if [ -S output/agent/ssh.sock ]; then break; fi
+    if [ "$(docker inspect -f '{{.State.Running}}' dbt-ssh-agent)" != true ]; then break; fi
+    sleep 0.2
+  done
+  test -S output/agent/ssh.sock
+  run_logged docker run --rm --network none \
+    -v "$PWD/output/agent/ssh.sock":/ssh-agent.sock \
+    -v "$PWD/output/ssh/client":/ssh/client:ro \
+    -e SSH_AUTH_SOCK=/ssh-agent.sock \
+    --entrypoint ssh-add "$DBT_IMAGE" /ssh/client
   run_logged docker run --rm --network dbt-git \
     -v "$PWD/output/agent/ssh.sock":/ssh-agent.sock \
     -v "$PWD/output/ssh/known_hosts":/ssh/known_hosts:ro \
     -v "$PWD/output/ssh/agent.conf":/etc/ssh/ssh_config.d/dbt.conf:ro \
     -e SSH_AUTH_SOCK=/ssh-agent.sock \
     --entrypoint git "$DBT_IMAGE" ls-remote --tags git@gitserver:ssh_pkg.git
-  kill "$SSH_AGENT_PID"
-  rm -f output/agent/agent.pid
+  test "$(grep -Ec "refs/tags/v1\.0\.0$" output/commands.log)" -eq 2
+  docker rm -f dbt-ssh-agent
 
   run_logged dbt deps
   run_logged dbt parse
@@ -112,10 +123,13 @@ execute: |
 debug: |
   if [ -f output/commands.log ]; then cat output/commands.log; fi
   if [ -f output/logs/dbt.log ]; then tail -n 200 output/logs/dbt.log; fi
+  if docker container inspect dbt-ssh-agent >/dev/null 2>&1; then
+    docker logs dbt-ssh-agent 2>&1 || true
+  fi
   docker logs dbt-gitserver 2>&1 | tail -n 100 || true
 
 restore: |
-  if [ -f output/agent/agent.pid ]; then kill "$(cat output/agent/agent.pid)" 2>/dev/null || true; fi
+  docker rm -f dbt-ssh-agent >/dev/null 2>&1 || true
   docker logs dbt-gitserver > output/gitserver.log 2>&1 || true
   docker rm -f dbt-gitserver || true
   docker network rm dbt-git || true
