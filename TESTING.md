@@ -90,16 +90,14 @@ runs on them follow the job graph of `canonical/rocks-actions`' `Rock.yaml`
 (validate, build and test, image tests, upload) by calling the same pinned
 reusable workflows, alongside the `unit-tests` job for host-side test helpers
 and release-tag scripts. They are called directly for two reasons. First,
-`Rock.yaml` clones the repository with an organisation `REPO_CLONER_TOKEN`,
-while this workflow uses the repository's `GITHUB_TOKEN`, which works whether
-the repository is private or public. Second, `Rock.yaml` would also build the
+`Rock.yaml` relies on an organisation-level cloner token, while this workflow
+uses the repository's `GITHUB_TOKEN`. Second, `Rock.yaml` would also build the
 Pro image for pull requests, which cannot use the Pro secrets. The
 `.github/ci.yaml` configuration builds the image with Ubuntu Pro's `esm-apps`
 and `esm-infra` services and enables GHCR upload and CVE scanning. Release
-builds run the Spread suite because `spread.yaml` exists. While the repository
-is private they run on GitHub's Ubuntu 24.04 runners. Once it is public they use
-OCI Factory's default runners, including its self-hosted arm64 runners, like
-other Canonical rocks. Manual runs on other branches skip the release jobs.
+builds run the Spread suite because `spread.yaml` exists, using OCI Factory's
+default runners on public repositories (and GitHub's Ubuntu 24.04 runners
+otherwise). Manual runs on other branches skip the release jobs.
 
 Before pushing a release tag `v<version>`, update `version` in `rockcraft.yaml`
 to match (`check-release-config` rejects tag/recipe mismatches). Prerelease
@@ -119,10 +117,8 @@ explicitly.
 ### Publishing the Pro image
 
 The Pro-enabled rock is published to `ghcr.io/canonical/dbt-rock/dbt`.
-Canonical's `rocks-actions` skips this upload in public repositories, so this
-workflow uploads it itself. Publishing the Pro image publicly is an approved
-interim measure until the rock store is available; after that, publish it
-there and stop uploading it to GHCR.
+Canonical's `rocks-actions` skips GHCR uploads for Pro rocks in public
+repositories, so this workflow uploads it directly.
 
 GHCR creates new packages as private, whatever the repository's visibility,
 and the workflow cannot change that. After the first release, an organisation
@@ -130,14 +126,12 @@ or package admin must set the package to public under the package's
 Settings > Danger Zone > Change visibility. The organisation must also allow
 public packages (Organisation settings > Packages).
 
-### Making the repository public
+### Repository protection and permissions
 
-The workflows need no changes when the repository becomes public: the runner
-selection checks the repository's visibility, and the Pro image is published
-the same way. Pull requests from forks run with a read-only token, without
-secrets, and only on GitHub-hosted runners, so they cannot reach the Pro
-secrets or publish images. Before switching, configure the repository so that
-outside contributors cannot change what gets released:
+Pull requests from forks run with a read-only token, without secrets, and only
+on GitHub-hosted runners, so they cannot reach the Pro secrets or publish
+images. Maintain these repository controls so outside contributors cannot
+alter what gets released:
 
 - Add a ruleset for `main` that requires a pull request, an approving review
   from code owners (see `CODEOWNERS`), and the `rock` workflow checks to pass,
@@ -388,15 +382,10 @@ Kerberos authentication may need Kerberos/SASL libraries that are not included.
 - The `sbom` workflow runs on published GitHub releases (`release: published`,
   mapping stable `vX.Y.Z` releases to `X.Y.Z-26.04` and prereleases to
   `X.Y.Z-devN-26.04_edge`) and manual `workflow_dispatch` (once merged to
-  `main`, with an optional `image-tag` input) on Canonical's private-endpoint
-  self-hosted runners (`self-hosted-linux-amd64-noble-private-endpoint-medium`),
-  submitting both the source archive and each published per-architecture
-  (`amd64` and `arm64`) GHCR rock image to Canonical's SBOM service
-  (`sbom-request.canonical.com`) and uploading the downloaded SBOM reports as
-  workflow artifacts. Set these repository variables to enable it:
-  `SBOM_DEPARTMENT`, `SBOM_TEAM`, `SBOM_PRODUCT_NAME`, and
-  `SBOM_NOTIFICATION_EMAIL`. The department and team must be accepted by the
-  SBOM service. Also allow this repository to use the private
-  `canonical/cs-github-actions` repository and the private-endpoint runner
-  group in GitHub Actions settings. Until all four variables are set, release
-  runs skip SBOM submission with a warning.
+  `main`, with an optional `image-tag` input). When the `SBOM_DEPARTMENT`,
+  `SBOM_TEAM`, `SBOM_PRODUCT_NAME`, and `SBOM_NOTIFICATION_EMAIL` repository
+  variables are configured, it submits both the source archive and each
+  published per-architecture (`amd64` and `arm64`) GHCR rock image for SBOM
+  generation and uploads the downloaded SBOM reports as workflow artifacts.
+  Until all four variables are set, release runs skip SBOM submission with a
+  warning.

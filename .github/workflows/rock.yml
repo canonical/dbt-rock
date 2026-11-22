@@ -52,7 +52,9 @@ jobs:
       rockcraft-test: true
     secrets:
       # OCI Factory embeds this value as URL userinfo, so include the username.
-      source-github-token: x-access-token:${{ secrets.GITHUB_TOKEN }}
+      # Only pass the repository token for same-repo branches; a base-repo
+      # GITHUB_TOKEN cannot authenticate clones of external fork repositories.
+      source-github-token: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('x-access-token:{0}', secrets.GITHUB_TOKEN) || '' }}
     permissions:
       contents: read
 

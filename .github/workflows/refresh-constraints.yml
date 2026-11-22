@@ -104,8 +104,10 @@ jobs:
           git checkout -B "$branch"
           git add constraints.txt
           git commit -m "chore: refresh transitive Python constraints"
-          git push --force-with-lease origin "$branch"
-          if ! gh pr view "$branch" >/dev/null 2>&1; then
+          remote_oid=$(git ls-remote --heads origin "$branch" | awk '{print $1}')
+          git push --force-with-lease="refs/heads/${branch}:${remote_oid}" origin "$branch"
+          open_pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // ""')
+          if [ -z "$open_pr" ]; then
             gh pr create \
               --base main \
               --head "$branch" \
