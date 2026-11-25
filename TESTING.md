@@ -137,7 +137,8 @@ alter what gets released:
   from code owners (see `CODEOWNERS`), and the `rock` workflow checks to pass,
   and that blocks force pushes and deletion.
 - Add a tag ruleset for `v*` that only maintainers can bypass, so only they
-  can create release tags.
+  can create release tags. The `rock` workflow also rejects `v*` tags whose
+  commit is not reachable from `main` before running Pro builds or GHCR uploads.
 - Under Settings > Actions > General, require approval for workflow runs from
   all outside collaborators' fork pull requests.
 - Grant write access only to maintainers: anyone with write access can use the
@@ -362,21 +363,32 @@ Kerberos authentication may need Kerberos/SASL libraries that are not included.
 
 - Enable the Renovate GitHub App for the repository. It reads `renovate.json`
    and proposes updates to the Python package pins in `rockcraft.yaml` and the
-   GitHub Actions dependencies.
-- The `refresh-constraints` workflow (`workflow_dispatch` and weekly Mondays at
-  06:30 UTC) resolves transitive Python dependencies on Python 3.14 into
-  `constraints.txt` (applied automatically by `rockcraft.yaml` when present)
-  and opens a PR for review. Enable **Allow GitHub Actions to create and
-  approve pull requests** under Settings > Actions > General if you want the
-  workflow to open PRs automatically.
+   GitHub Actions dependencies (`constraints.txt` is excluded so Renovate does
+   not override or diverge from `rockcraft.yaml`'s dependency resolution).
+- Transitive Python 3.14 dependencies are pinned in `constraints.txt` (applied
+  automatically by `rockcraft.yaml` via `PIP_CONSTRAINT`) for reproducible
+  builds:
+  - On pull requests, the `check-constraints` job in `rock.yml` verifies that
+    `constraints.txt` exists, is compatible with `rockcraft.yaml`, and pins all
+    resolved transitive dependencies without unused pins. On failure, it
+    uploads a freshly resolved `constraints-txt` artifact.
+  - The `refresh-constraints` workflow (`workflow_dispatch` and weekly Mondays
+    at 06:30 UTC) resolves the latest transitive dependencies from PyPI, writes
+    any added/updated/removed packages to the job summary, and uploads the
+    resolved `constraints-txt` artifact. Scheduled runs fail when drift is
+    detected so maintainers receive GitHub's workflow-failure notification and
+    can commit the updated `constraints.txt` with a signed commit (or run
+    `python3 .github/scripts/constraints.py resolve --output constraints.txt`
+    on Python 3.14).
 - The `rock` workflow runs a scheduled Pro rebuild every Monday at 07:00 UTC to
   incorporate Ubuntu 26.04 and ESM security patches into the edge image.
 - The `reposcan` workflow scans the repository and uploads SARIF findings to
   GitHub code scanning when repository permissions allow it. Error-level
   findings fail the workflow; results are also available as a workflow artifact.
 - The `threats` monitor scans published GHCR images (both the current edge tag
-  and published GitHub release tags, or a specific `image-tag` on manual
-  dispatch) with OCI Factory's `Vulnerability-Scan` workflow and prints failed
+  and all paginated published GitHub release tags, or a specific `image-tag` on
+  manual dispatch), resolving each tag to its `amd64` and `arm64` manifest
+  digests, with OCI Factory's `Vulnerability-Scan` workflow and prints failed
   findings via `vulnerability-diagnostics`. Unsuppressed `HIGH`/`CRITICAL` or
   KEV findings fail the workflow and render a summary table.
 - The `sbom` workflow runs on published GitHub releases (`release: published`,
@@ -384,8 +396,9 @@ Kerberos authentication may need Kerberos/SASL libraries that are not included.
   `X.Y.Z-devN-26.04_edge`) and manual `workflow_dispatch` (once merged to
   `main`, with an optional `image-tag` input). When the `SBOM_DEPARTMENT`,
   `SBOM_TEAM`, `SBOM_PRODUCT_NAME`, and `SBOM_NOTIFICATION_EMAIL` repository
-  variables are configured, it submits both the source archive and each
-  published per-architecture (`amd64` and `arm64`) GHCR rock image for SBOM
-  generation and uploads the downloaded SBOM reports as workflow artifacts.
-  Until all four variables are set, release runs skip SBOM submission with a
-  warning.
+  variables are configured, it submits the source archive, waits (bounded) for
+  the GHCR image manifest to be published if the `v*` tag build is still
+  running, and submits each published per-architecture (`amd64` and `arm64`)
+  GHCR rock image for SBOM generation, uploading the downloaded SBOM reports as
+  workflow artifacts. Until all four variables are set, release runs skip SBOM
+  submission with a warning.

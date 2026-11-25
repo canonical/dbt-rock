@@ -53,6 +53,14 @@ class ReportingTests(unittest.TestCase):
         self.assertNotIn("[earlier output truncated]\nlt;", summary)
         self.assertNotIn("[earlier output truncated]\ngt;", summary)
 
+    def test_quote_heavy_output_accounts_for_html_escaping_budget(self):
+        summary = self.render(
+            {f"debug-{i}.log": '"' * 100_000 for i in range(40)}
+        )
+        self.assertLess(len(summary.encode()), 145_000)
+        self.assertIn("Remaining diagnostic files omitted", summary)
+        self.assertNotIn("[earlier output truncated]\nquot;", summary)
+
     def test_unwritable_summary_does_not_silently_succeed(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(os.environ, TEST_SUMMARY_PATH=directory):

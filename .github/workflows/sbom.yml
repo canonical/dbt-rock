@@ -134,8 +134,45 @@ jobs:
           path: ${{ steps.generate-sboms.outputs.results-location }}
           retention-days: 30
 
-  sbom-oci:
+  wait-for-image:
     needs: prepare
+    if: needs.prepare.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+
+      - name: Wait for published GHCR image manifest
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          OCI_MATRIX: ${{ needs.prepare.outputs.oci-matrix }}
+          REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          timeout_seconds=60
+          interval_seconds=15
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            timeout_seconds=3600
+            interval_seconds=30
+          fi
+          while IFS=$'\t' read -r image tag; do
+            [ -n "$image" ] && [ -n "$tag" ] || continue
+            python3 .github/scripts/release_tags.py wait-for-manifest \
+              --repo "$REPO" \
+              --image "$image" \
+              --tag "$tag" \
+              --timeout-seconds "$timeout_seconds" \
+              --interval-seconds "$interval_seconds"
+          done < <(jq -r '.include | unique_by([.name, .tag])[] | [.name, .tag] | @tsv' <<< "$OCI_MATRIX")
+
+  sbom-oci:
+    needs: [prepare, wait-for-image]
     if: needs.prepare.outputs.enabled == 'true'
     runs-on: [self-hosted-linux-amd64-noble-private-endpoint-medium]
     timeout-minutes: 720

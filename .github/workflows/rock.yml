@@ -37,8 +37,38 @@ jobs:
     permissions:
       contents: read
 
+  check-constraints:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: "3.14"
+
+      - name: Check constraints.txt matches rockcraft.yaml
+        run: |
+          python3 .github/scripts/constraints.py check \
+            --recipe rockcraft.yaml \
+            --constraints constraints.txt \
+            --output-resolved /tmp/constraints.txt
+
+      - name: Upload resolved constraints.txt on mismatch
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v4
+        with:
+          name: constraints-txt
+          path: /tmp/constraints.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
   build-pr:
-    needs: validate-pr
+    needs: [validate-pr, check-constraints]
     uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
     with:
       rock-repo: ${{ github.event.pull_request.head.repo.full_name }}
@@ -85,7 +115,20 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/v') && 0 || 1 }}
           persist-credentials: false
+
+      - name: Verify release tag commit is reachable from main
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          REF: ${{ github.ref }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          python3 .github/scripts/release_tags.py verify-tag-reachable \
+            --ref "$REF" \
+            --sha "$TARGET_SHA" \
+            --main-ref refs/remotes/origin/main
 
       - name: Check release configuration
         env:
