@@ -19,6 +19,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: rock-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' && !inputs.publish) && '-nopublish' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish)) }}
+
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
@@ -125,10 +129,8 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
         run: |
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          python3 .github/scripts/release_tags.py verify-tag-reachable \
-            --ref "$REF" \
-            --sha "$TARGET_SHA" \
-            --main-ref refs/remotes/origin/main
+          source .github/scripts/release_tags.sh
+          verify_tag_reachable "$REF" "$TARGET_SHA" refs/remotes/origin/main
 
       - name: Check release configuration
         env:
@@ -154,10 +156,8 @@ jobs:
           REF: ${{ github.ref }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          tags=$(python3 .github/scripts/release_tags.py upload-tags \
-            --recipe rockcraft.yaml \
-            --ref "$REF" \
-            --ref-name "$REF_NAME")
+          source .github/scripts/release_tags.sh
+          tags=$(upload_tags rockcraft.yaml "$REF" "$REF_NAME")
           echo "upload-tags=$tags" >> "$GITHUB_OUTPUT"
 
   build-release:

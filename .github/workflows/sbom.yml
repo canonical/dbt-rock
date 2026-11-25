@@ -67,13 +67,10 @@ jobs:
           BUILD_MATRIX: ${{ steps.read-ci-config.outputs.build-matrix }}
           IMAGE_TAG_OVERRIDE: ${{ inputs.image-tag }}
         run: |
+          source .github/scripts/release_tags.sh
           default_tag=$(jq -r '.include[0].tag' <<< "$BUILD_MATRIX")
-          resolved_tag=$(python3 .github/scripts/release_tags.py sbom-tag \
-            --recipe rockcraft.yaml \
-            --event-name "$EVENT_NAME" \
-            --release-tag "$RELEASE_TAG" \
-            --default-tag "$default_tag" \
-            --override-tag "$IMAGE_TAG_OVERRIDE")
+          resolved_tag=$(sbom_tag rockcraft.yaml "$EVENT_NAME" "$RELEASE_TAG" \
+            "$default_tag" "$IMAGE_TAG_OVERRIDE")
           oci_matrix=$(jq -c --arg tag "$resolved_tag" '
             {
               include: [
@@ -148,13 +145,21 @@ jobs:
           ref: ${{ needs.prepare.outputs.ref }}
           persist-credentials: false
 
+      - name: Log in to GHCR
+        env:
+          ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io \
+            --username "$ACTOR" --password-stdin
+
       - name: Wait for published GHCR image manifest
         env:
           EVENT_NAME: ${{ github.event_name }}
           OCI_MATRIX: ${{ needs.prepare.outputs.oci-matrix }}
           REPO: ${{ github.repository }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          source .github/scripts/release_tags.sh
           timeout_seconds=60
           interval_seconds=15
           if [[ "$EVENT_NAME" == "release" ]]; then
@@ -163,12 +168,8 @@ jobs:
           fi
           while IFS=$'\t' read -r image tag; do
             [ -n "$image" ] && [ -n "$tag" ] || continue
-            python3 .github/scripts/release_tags.py wait-for-manifest \
-              --repo "$REPO" \
-              --image "$image" \
-              --tag "$tag" \
-              --timeout-seconds "$timeout_seconds" \
-              --interval-seconds "$interval_seconds"
+            wait_for_manifest "$REPO/$image" "$tag" "$timeout_seconds" \
+              "$interval_seconds"
           done < <(jq -r '.include | unique_by([.name, .tag])[] | [.name, .tag] | @tsv' <<< "$OCI_MATRIX")
 
   sbom-oci:

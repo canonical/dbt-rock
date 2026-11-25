@@ -171,7 +171,7 @@ def compare_pins(
             name, ver = current[norm]
             removed.append((name, ver))
         else:
-            cur_name, cur_ver = current[norm]
+            cur_ver = current[norm][1]
             tgt_name, tgt_ver = target[norm]
             if cur_ver != tgt_ver:
                 updated.append((tgt_name, cur_ver, tgt_ver))
@@ -239,6 +239,20 @@ def resolve_latest_pins(
     return pins_from_report(report_data, excluded_packages(top))
 
 
+def write_resolved_failure_report(
+    args: argparse.Namespace,
+    current_pins: dict[str, tuple[str, str]],
+    title: str,
+) -> None:
+    if not args.output_resolved:
+        return
+    latest = resolve_latest_pins(args.recipe)
+    args.output_resolved.write_text(format_constraints(latest), encoding="utf-8")
+    write_step_summary(
+        render_markdown_diff(*compare_pins(current_pins, latest), title=title)
+    )
+
+
 def cmd_resolve(args: argparse.Namespace) -> int:
     pins = resolve_latest_pins(args.recipe)
     rendered = format_constraints(pins)
@@ -257,17 +271,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     if not constraints_path.is_file() or constraints_path.stat().st_size == 0:
         msg = f"::error::{constraints_path} is missing or empty."
         print(msg, file=sys.stderr)
-        if args.output_resolved:
-            latest = resolve_latest_pins(args.recipe)
-            args.output_resolved.write_text(
-                format_constraints(latest), encoding="utf-8"
-            )
-            write_step_summary(
-                render_markdown_diff(
-                    *compare_pins({}, latest),
-                    title="Python constraints check failed (`constraints.txt` missing)",
-                )
-            )
+        write_resolved_failure_report(
+            args, {}, "Python constraints check failed (`constraints.txt` missing)"
+        )
         return 1
 
     current_pins = parse_constraints_text(constraints_path.read_text(encoding="utf-8"))
@@ -279,17 +285,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             f"::error::{constraints_path} is incompatible with {args.recipe}:\n{output}",
             file=sys.stderr,
         )
-        if args.output_resolved:
-            latest = resolve_latest_pins(args.recipe)
-            args.output_resolved.write_text(
-                format_constraints(latest), encoding="utf-8"
-            )
-            write_step_summary(
-                render_markdown_diff(
-                    *compare_pins(current_pins, latest),
-                    title="Python constraints check failed (incompatible with `rockcraft.yaml`)",
-                )
-            )
+        write_resolved_failure_report(
+            args,
+            current_pins,
+            "Python constraints check failed (incompatible with `rockcraft.yaml`)",
+        )
         return 1
 
     resolved_pins = pins_from_report(report_data, excluded)
@@ -297,17 +297,11 @@ def cmd_check(args: argparse.Namespace) -> int:
     if errors:
         for err in errors:
             print(f"::error::{err}", file=sys.stderr)
-        if args.output_resolved:
-            latest = resolve_latest_pins(args.recipe)
-            args.output_resolved.write_text(
-                format_constraints(latest), encoding="utf-8"
-            )
-            write_step_summary(
-                render_markdown_diff(
-                    *compare_pins(current_pins, latest),
-                    title="Python constraints check failed (`constraints.txt` out of sync)",
-                )
-            )
+        write_resolved_failure_report(
+            args,
+            current_pins,
+            "Python constraints check failed (`constraints.txt` out of sync)",
+        )
         return 1
 
     print(f"{constraints_path} matches all {len(resolved_pins)} transitive dependencies.")

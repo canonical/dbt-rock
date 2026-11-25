@@ -386,15 +386,18 @@ Kerberos authentication may need Kerberos/SASL libraries that are not included.
   GitHub code scanning when repository permissions allow it. Error-level
   findings fail the workflow; results are also available as a workflow artifact.
 - The `threats` monitor scans published GHCR images (both the current edge tag
-  and all paginated published GitHub release tags, or a specific `image-tag` on
-  manual dispatch), resolving each tag to its `amd64` and `arm64` manifest
+  and all published GitHub releases listed by `gh api --paginate`, or a
+  specific `image-tag` on manual dispatch), resolving each tag to its `amd64`
+  and `arm64` manifest
   digests, with OCI Factory's `Vulnerability-Scan` workflow and prints failed
   findings via `vulnerability-diagnostics`. Unsuppressed `HIGH`/`CRITICAL` or
   KEV findings fail the workflow and render a summary table.
 - The `sbom` workflow runs on published GitHub releases (`release: published`,
   mapping stable `vX.Y.Z` releases to `X.Y.Z-26.04` and prereleases to
-  `X.Y.Z-devN-26.04_edge`) and manual `workflow_dispatch` (once merged to
-  `main`, with an optional `image-tag` input). When the `SBOM_DEPARTMENT`,
+  `<version>-26.04_edge`) and manual `workflow_dispatch` (once merged to
+  `main`, with an optional `image-tag` input). Publish releases via GitHub
+  Releases (rather than bare `git tag` pushes) so both `sbom` and the
+  `threats` monitor track them. When the `SBOM_DEPARTMENT`,
   `SBOM_TEAM`, `SBOM_PRODUCT_NAME`, and `SBOM_NOTIFICATION_EMAIL` repository
   variables are configured, it submits the source archive, waits (bounded) for
   the GHCR image manifest to be published if the `v*` tag build is still
@@ -402,3 +405,5 @@ Kerberos authentication may need Kerberos/SASL libraries that are not included.
   GHCR rock image for SBOM generation, uploading the downloaded SBOM reports as
   workflow artifacts. Until all four variables are set, release runs skip SBOM
   submission with a warning.
+- Release tag policy and GHCR manifest discovery use `gh` and Docker Buildx
+  via the shared `.github/scripts/release_tags.sh`.
