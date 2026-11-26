@@ -3,8 +3,15 @@ import sys
 from pathlib import Path
 
 
+PEBBLE_TARGETS = frozenset({"bin/pebble", "usr/bin/pebble"})
+
+
 def display(value):
     return json.dumps(value, ensure_ascii=True)
+
+
+def is_pebble(target):
+    return str(target or "").lstrip("/") in PEBBLE_TARGETS
 
 
 def sarif_findings(sarif, path):
@@ -23,10 +30,17 @@ def sarif_findings(sarif, path):
             if not isinstance(vuln, dict):
                 continue
             key = (vuln["VulnerabilityID"], vuln["PkgName"], vuln["Target"])
-            if item.get("suppressions"):
+            kev = bool(props.get("ociFactory/knownExploited"))
+            suppressions = item.get("suppressions") or []
+            pebble_exempt = is_pebble(vuln["Target"]) or any(
+                isinstance(s, dict)
+                and "ociFactory/pebble" in (s.get("properties") or {})
+                for s in suppressions
+            )
+            if pebble_exempt or (suppressions and not kev):
                 suppressed_keys.add(key)
                 continue
-            if props.get("ociFactory/knownExploited"):
+            if kev:
                 kev_keys.add(key)
             sarif_rows.append(vuln)
 

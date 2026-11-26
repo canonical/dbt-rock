@@ -42,13 +42,16 @@ class ConstraintsTests(unittest.TestCase):
             self.assertIn("dbt-core", excluded)
             self.assertIn("dbt-spark", excluded)
             self.assertIn("thrift", excluded)
-            self.assertIn("psycopg2-binary", excluded)
+            self.assertIn("psycopg2", excluded)
+            self.assertNotIn("psycopg2-binary", excluded)
 
     def test_pins_from_report_filters_and_formats(self):
         report_data = {
             "install": [
                 {"metadata": {"name": "dbt-core", "version": "1.12.7"}},
                 {"metadata": {"name": "thrift", "version": "0.22.0"}},
+                {"metadata": {"name": "psycopg2", "version": "2.9.13"}},
+                {"metadata": {"name": "psycopg2-binary", "version": "2.9.13"}},
                 {"metadata": {"name": "urllib3", "version": "2.8.0"}},
                 {"metadata": {"name": "Jinja2", "version": "3.1.6"}},
             ]
@@ -60,6 +63,7 @@ class ConstraintsTests(unittest.TestCase):
             MOD["format_constraints"](pins),
             "# Auto-generated transitive Python constraints for rockcraft.yaml.\n"
             "Jinja2==3.1.6\n"
+            "psycopg2-binary==2.9.13\n"
             "urllib3==2.8.0\n",
         )
 
