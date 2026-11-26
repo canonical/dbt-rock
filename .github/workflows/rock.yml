@@ -73,7 +73,7 @@ jobs:
 
   build-pr:
     needs: [validate-pr, check-constraints]
-    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
     with:
       rock-repo: ${{ github.event.pull_request.head.repo.full_name }}
       rock-repo-commit: ${{ github.event.pull_request.head.sha }}
@@ -94,7 +94,7 @@ jobs:
 
   test-pr:
     needs: build-pr
-    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
     with:
       oci-archive-name: dbt-pr
     permissions:
@@ -163,7 +163,7 @@ jobs:
     needs: [validate-release, check-release-config]
     strategy:
       matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
-    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
     with:
       rock-repo: ${{ github.repository }}
       rock-repo-commit: ${{ github.sha }}
@@ -186,7 +186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
-    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
     with:
       oci-archive-name: ${{ matrix.artifact-name }}
     secrets:
@@ -228,7 +228,7 @@ jobs:
       # This repository publishes them to GHCR as an interim measure, approved
       # until the rock store is available.
       - name: Upload rock to GHCR
-        uses: canonical/oci-factory/.github/actions/upload-rock@084077d10301b9ede9670aff60f294a0383688f4 # main
+        uses: canonical/oci-factory/.github/actions/upload-rock@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
         with:
           artifact_name: ${{ matrix.artifact-name }}
           tags: ${{ needs.check-release-config.outputs.upload-tags }}

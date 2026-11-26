@@ -174,61 +174,22 @@ parts:
         \( -name tests -o -name test \) -not -path "$site_pkgs/dbt/*" -exec rm -rf {} +
       rm -rf "$site_pkgs/pyarrow/include" "$site_pkgs/numpy/_core/include"
       find "$site_pkgs/numpy" -name '*.a' -delete
-      rm -f "$site_pkgs"/snowflake/connector/_internal/arrow_stream_iterator.cpython-31[123]-*.so
+      find "$site_pkgs/snowflake/connector/_internal" \
+        -name 'arrow_stream_iterator.cpython-*.so' ! -name '*.cpython-314-*.so' -delete
     stage:
       - usr/bin/dbt
       - usr/lib/python3.14/site-packages
       - usr/lib/python3.14/sitecustomize.py
 
+  # Standard security manifest required by the OCI Factory maintainer agreement:
+  # https://github.com/canonical/oci-factory/blob/main/IMAGE_MAINTAINER_AGREEMENT.md#enable-security-monitoring
   deb-security-manifest:
-    plugin: nil
+    plugin: make
+    source: https://github.com/canonical/rocks-security-manifest
+    source-type: git
+    source-commit: ce51faf09ef40b451c207f8d43307011095b06e7
     after:
       - python3
       - unixodbc
-    build-packages:
-      - zstd
-    override-prime: |
-      craftctl default
-      /usr/bin/python3 - <<'PY'
-      import email
-      import json
-      import os
-      from pathlib import Path
-      import subprocess
-
-      prime = Path(os.environ["CRAFT_PRIME"])
-      entries = set()
-      chisel = subprocess.check_output(
-          ["zstdcat", str(prime / "var/lib/chisel/manifest.wall")], text=True
-      )
-      for line in chisel.splitlines():
-          if not line.strip():
-              continue
-          record = json.loads(line)
-          if record.get("kind") == "package":
-              entries.add(f"ii,{record['name']},{record['version']},,")
-
-      for status_file in sorted((prime / "var/lib/dpkg/status.d").iterdir()):
-          header = email.message_from_string(status_file.read_text())
-          pkg = header["Package"]
-          version = header["Version"]
-          source = (header.get("Source") or pkg).strip()
-          if "(" in source:
-              src_pkg, rest = source.split("(", 1)
-              src_pkg = src_pkg.strip()
-              src_ver = rest.rstrip(")").strip()
-          else:
-              src_pkg = source
-              src_ver = version
-          entries.add(f"ii,{pkg},{version},{src_pkg},{src_ver}")
-
-      manifest = prime / "usr/share/rocks/dpkg.query"
-      manifest.parent.mkdir(parents=True, exist_ok=True)
-      manifest.write_text(
-          "# os-release\n"
-          + (prime / "etc/os-release").read_text()
-          + "# dpkg-query\n"
-          + "\n".join(sorted(entries))
-          + "\n"
-      )
-      PY
+      - dbt
+    override-prime: gen_manifest

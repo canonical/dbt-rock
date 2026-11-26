@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.scan-matrix) }}
-    uses: canonical/oci-factory/.github/workflows/Vulnerability-Scan.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
+    uses: canonical/oci-factory/.github/workflows/Vulnerability-Scan.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
     with:
       oci-image-name: ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ matrix.digest }}
       # Vulnerability-Scan's issue job requires an undeclared ROCKSBOT_TOKEN via

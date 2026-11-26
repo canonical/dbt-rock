@@ -3,9 +3,10 @@ summary: install git-sourced packages over HTTPS and SSH with `dbt deps` and par
 prepare: |
   # dbt deps writes dbt_packages/ and package-lock.yml into the project, and
   # the rock's non-root user generates the SSH key, so use writable copies.
-  mkdir -p output/ssh
+  mkdir -p output/ssh output/target output/logs
   cp -r project output/project
-  chmod -R a+rwX output
+  chmod -R a+rwX output/project
+  chmod 777 output/ssh output/target output/logs
   docker network create dbt-git
 
 execute: |
@@ -22,11 +23,23 @@ execute: |
     printf 'Host gitserver\n  UserKnownHostsFile /ssh/known_hosts\n  StrictHostKeyChecking yes\n  BatchMode yes\n'
   }
 
+  # Containers get only the files they need: the private key is mounted for
+  # the key-file checks, never for the SSH_AUTH_SOCK ones.
+  ssh_key_mounts=(
+    -v "$PWD/output/ssh/client":/ssh/client:ro
+    -v "$PWD/output/ssh/known_hosts":/ssh/known_hosts:ro
+    -v "$PWD/output/ssh/wrong_known_hosts":/ssh/wrong_known_hosts:ro
+  )
+  dbt_output_mounts=(
+    -v "$PWD/output/target":/output/target
+    -v "$PWD/output/logs":/output/logs
+  )
+
   rock_git() {
     local config="$1"
     shift
     docker run --rm --network dbt-git \
-      -v "$PWD/output/ssh":/ssh:ro \
+      "${ssh_key_mounts[@]}" \
       -v "$PWD/output/ssh/$config":/etc/ssh/ssh_config.d/dbt.conf:ro \
       --entrypoint git "$DBT_IMAGE" "$@"
   }
@@ -34,8 +47,8 @@ execute: |
   dbt() {
     docker run --rm --network dbt-git \
       -v "$PWD/output/project":/project \
-      -v "$PWD/output":/output \
-      -v "$PWD/output/ssh":/ssh:ro \
+      "${dbt_output_mounts[@]}" \
+      "${ssh_key_mounts[@]}" \
       -v "$PWD/output/ssh/good.conf":/etc/ssh/ssh_config.d/dbt.conf:ro \
       -w /project \
       -e DBT_PROFILES_DIR=/project \
@@ -47,7 +60,7 @@ execute: |
   dbt_agent() {
     docker run --rm --network dbt-git \
       -v "$PWD/output/project":/project \
-      -v "$PWD/output":/output \
+      "${dbt_output_mounts[@]}" \
       -v "$PWD/output/agent/ssh.sock":/ssh-agent.sock \
       -v "$PWD/output/ssh/known_hosts":/ssh/known_hosts:ro \
       -v "$PWD/output/ssh/agent.conf":/etc/ssh/ssh_config.d/dbt.conf:ro \
