@@ -73,7 +73,10 @@ jobs:
 
   build-pr:
     needs: [validate-pr, check-constraints]
-    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
+    # Pin before canonical/oci-factory#1345 (craft-actions/rockcraft/pack v1),
+    # which runs sudo without --preserve-env and forwards only CRAFT_*/ROCKCRAFT_*,
+    # stripping CI and GITHUB_STEP_SUMMARY so rockcraft test falls back to lxd-vm.
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
     with:
       rock-repo: ${{ github.event.pull_request.head.repo.full_name }}
       rock-repo-commit: ${{ github.event.pull_request.head.sha }}
@@ -163,7 +166,8 @@ jobs:
     needs: [validate-release, check-release-config]
     strategy:
       matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
-    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
+    # Pin before canonical/oci-factory#1345 (see build-pr comment).
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
     with:
       rock-repo: ${{ github.repository }}
       rock-repo-commit: ${{ github.sha }}
