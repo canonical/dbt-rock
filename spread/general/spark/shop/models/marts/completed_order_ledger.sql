@@ -1,4 +1,9 @@
-{{ config(materialized='incremental', file_format='parquet', incremental_strategy='append') }}
+{{ config(
+    materialized='incremental',
+    file_format='parquet',
+    incremental_strategy='append',
+    on_schema_change='append_new_columns'
+) }}
 
 select
     o.order_id,

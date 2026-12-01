@@ -97,7 +97,13 @@ class ResultVerificationTests(unittest.TestCase):
                 json.dumps(
                     {
                         "metadata": {"adapter_type": "postgres"},
-                        "nodes": {"model.shop.example": {"resource_type": "model"}},
+                        "nodes": {
+                            "model.shop.example": {"resource_type": "model"},
+                            "model.shop.ephemeral": {
+                                "resource_type": "model",
+                                "config": {"materialized": "ephemeral"},
+                            },
+                        },
                     }
                 )
             )
@@ -111,7 +117,7 @@ class ResultVerificationTests(unittest.TestCase):
                 text=True,
             )
 
-    def test_successful_expected_node(self):
+    def test_successful_expected_node_ignores_ephemeral_models(self):
         result = self.verify([{"unique_id": "model.shop.example", "status": "success"}])
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -137,6 +143,10 @@ class ResultVerificationTests(unittest.TestCase):
                         "nodes": {
                             "model.spark_shop.customer_orders": {
                                 "resource_type": "model"
+                            },
+                            "model.spark_shop.ephemeral": {
+                                "resource_type": "model",
+                                "config": {"materialized": "ephemeral"},
                             },
                             "seed.spark_shop.order_statuses": {
                                 "resource_type": "seed"

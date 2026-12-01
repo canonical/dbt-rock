@@ -6,6 +6,13 @@ import shutil
 import sys
 
 
+def is_ephemeral_model(node: dict) -> bool:
+    return (
+        node["resource_type"] == "model"
+        and node.get("config", {}).get("materialized") == "ephemeral"
+    )
+
+
 def verify_dbt(
     adapter: str,
     project: str,
@@ -22,7 +29,8 @@ def verify_dbt(
         expected = {
             key
             for key, node in nodes.items()
-            if node["resource_type"] in {"seed", "model", "snapshot"}
+            if node["resource_type"] in {"seed", "snapshot"}
+            or (node["resource_type"] == "model" and not is_ephemeral_model(node))
         }
         assert set(catalog["nodes"]) == expected, (
             f"Catalog mismatch: {set(catalog['nodes']) ^ expected}"
@@ -53,7 +61,10 @@ def verify_dbt(
         results = json.loads((target / "run_results.json").read_text())["results"]
         actual = {result["unique_id"] for result in results}
         expected = {
-            key for key, node in nodes.items() if node["resource_type"] in resource_types
+            key
+            for key, node in nodes.items()
+            if node["resource_type"] in resource_types
+            and not is_ephemeral_model(node)
         }
         if stage == "negative-data":
             expected = {

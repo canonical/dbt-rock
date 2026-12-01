@@ -5,17 +5,31 @@ models:
     description: Incremental append-only ledger of completed orders.
     columns:
       - name: order_id
+        description: Unique order identifier.
         data_tests: [unique, not_null]
       - name: amount
+        description: Order amount in dollars.
         data_tests: [not_null]
 
   - name: customer_orders
     description: Order statistics per customer, including customers without orders.
     columns:
       - name: customer_id
+        description: Unique customer identifier.
         data_tests: [unique, not_null]
+      - name: customer_name
+        description: Customer's first and last name.
+      - name: email
+        description: Normalized customer email address.
       - name: total_orders
+        description: Number of orders across all statuses.
         data_tests: [not_null]
+      - name: completed_orders
+        description: Number of completed orders.
       - name: lifetime_value
         description: Sum of completed order amounts in dollars.
         data_tests: [not_null]
+      - name: first_order_date
+        description: Date of the customer's earliest order, if any.
+      - name: last_order_date
+        description: Date of the customer's latest order, if any.

@@ -114,7 +114,9 @@ execute: |
   run_logged dbt debug
   grep -E "git \[OK found\]" output/commands.log
   run_logged dbt ls --resource-type model --output name
-  for model_name in stg_customers stg_orders completed_order_ledger customer_orders; do
+  for model_name in \
+    stg_customers stg_orders int_customer_order_metrics \
+    completed_order_ledger customer_orders; do
     grep -Fx "$model_name" output/commands.log
   done
   run_logged dbt compile
