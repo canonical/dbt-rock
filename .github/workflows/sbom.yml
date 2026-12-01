@@ -112,7 +112,7 @@ jobs:
       - name: Generate and publish source SBOM
         id: generate-sboms
         timeout-minutes: 720
-        uses: canonical/cs-github-actions/generate-sboms@main # zizmor: ignore[unpinned-uses]
+        uses: canonical/cs-github-actions/generate-sboms@3f438bcafa8d6584fc573c1a9b688a88e9037d69
         with:
           department: ${{ vars.SBOM_DEPARTMENT }}
           team: ${{ vars.SBOM_TEAM }}
@@ -238,7 +238,7 @@ jobs:
       - name: Generate and publish OCI image SBOM (${{ matrix.architecture }})
         id: generate-sboms
         timeout-minutes: 720
-        uses: canonical/cs-github-actions/generate-sboms@main # zizmor: ignore[unpinned-uses]
+        uses: canonical/cs-github-actions/generate-sboms@3f438bcafa8d6584fc573c1a9b688a88e9037d69
         with:
           department: ${{ vars.SBOM_DEPARTMENT }}
           team: ${{ vars.SBOM_TEAM }}

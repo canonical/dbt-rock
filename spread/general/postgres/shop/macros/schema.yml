@@ -5,14 +5,14 @@ macros:
     description: Convert a SQL expression containing integer cents to dollars.
     arguments:
       - name: column_name
-        type: SQL expression
+        type: string
         description: Column or expression containing an amount in cents.
 
   - name: count_completed_orders
     description: Print the number of completed orders at or above a dollar threshold.
     arguments:
       - name: min_amount
-        type: number
+        type: integer
         description: Minimum order amount in dollars.
 
   - name: postgres__snapshot_get_time

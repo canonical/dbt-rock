@@ -122,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/v') && 0 || 1 }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Verify release tag commit is reachable from main
