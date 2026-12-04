@@ -10,18 +10,12 @@ on:
     # Weekly Pro rebuild on Monday to incorporate Ubuntu 26.04 and ESM updates.
     - cron: "0 7 * * 1"
   workflow_dispatch:
-    inputs:
-      publish:
-        description: "Publish built rock to GHCR (only applies on main or v* tags)"
-        required: false
-        type: boolean
-        default: true
 
 permissions: {}
 
 concurrency:
-  group: rock-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' && !inputs.publish) && '-nopublish' || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish)) }}
+  group: rock-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 
 jobs:
   unit-tests:
@@ -37,11 +31,11 @@ jobs:
 
   validate-pr:
     if: github.event_name == 'pull_request'
-    uses: canonical/rocks-actions/.github/workflows/Validate.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
+    uses: canonical/rocks-actions/.github/workflows/Validate.yaml@7696c57813d853d26ca98c9687ced97faf87feab # v1.4.2
     permissions:
       contents: read
 
-  check-constraints:
+  check-lockfile:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
@@ -51,32 +45,23 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.14"
 
-      - name: Check constraints.txt matches rockcraft.yaml
-        run: |
-          python3 .github/scripts/constraints.py check \
-            --recipe rockcraft.yaml \
-            --constraints constraints.txt \
-            --output-resolved /tmp/constraints.txt
-
-      - name: Upload resolved constraints.txt on mismatch
-        if: failure()
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v4
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          name: constraints-txt
-          path: /tmp/constraints.txt
-          if-no-files-found: ignore
-          retention-days: 14
+          version: "0.13.10"
+
+      - name: Check uv.lock matches pyproject.toml
+        run: uv lock --check
 
   build-pr:
-    needs: [validate-pr, check-constraints]
+    needs: [validate-pr, check-lockfile]
     # Pin before canonical/oci-factory#1345 (craft-actions/rockcraft/pack v1),
     # which runs sudo without --preserve-env and forwards only CRAFT_*/ROCKCRAFT_*,
     # stripping CI and GITHUB_STEP_SUMMARY so rockcraft test falls back to lxd-vm.
-    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main snapshot
     with:
       rock-repo: ${{ github.event.pull_request.head.repo.full_name }}
       rock-repo-commit: ${{ github.event.pull_request.head.sha }}
@@ -97,7 +82,8 @@ jobs:
 
   test-pr:
     needs: build-pr
-    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
+    # OCI Factory does not publish workflow release tags; pin a main snapshot.
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main snapshot
     with:
       oci-archive-name: dbt-pr
     permissions:
@@ -108,7 +94,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    uses: canonical/rocks-actions/.github/workflows/Validate.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
+    uses: canonical/rocks-actions/.github/workflows/Validate.yaml@7696c57813d853d26ca98c9687ced97faf87feab # v1.4.2
     permissions:
       contents: read
 
@@ -167,7 +153,7 @@ jobs:
     strategy:
       matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
     # Pin before canonical/oci-factory#1345 (see build-pr comment).
-    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main snapshot
     with:
       rock-repo: ${{ github.repository }}
       rock-repo-commit: ${{ github.sha }}
@@ -190,7 +176,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
-    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
+    # OCI Factory does not publish workflow release tags; pin a main snapshot.
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main snapshot
     with:
       oci-archive-name: ${{ matrix.artifact-name }}
     secrets:
@@ -209,7 +196,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download vulnerability reports
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v4
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: "*.vulnerability-report.json"
           path: vulnerability-reports
@@ -218,9 +205,7 @@ jobs:
 
   upload-release:
     needs: [validate-release, check-release-config, test-release, unit-tests]
-    if: >-
-      needs.validate-release.outputs.ghcr-upload == 'true' &&
-      (github.event_name != 'workflow_dispatch' || inputs.publish)
+    if: needs.validate-release.outputs.ghcr-upload == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -231,8 +216,9 @@ jobs:
       # Canonical's rocks-actions skips Pro-enabled rocks in public repositories.
       # This repository publishes them to GHCR as an interim measure, approved
       # until the rock store is available.
+      # OCI Factory does not publish action release tags; pin a main snapshot.
       - name: Upload rock to GHCR
-        uses: canonical/oci-factory/.github/actions/upload-rock@011eee0143e93e00d14a8aa3ba188dc15efa106d # main
+        uses: canonical/oci-factory/.github/actions/upload-rock@011eee0143e93e00d14a8aa3ba188dc15efa106d # main snapshot
         with:
           artifact_name: ${{ matrix.artifact-name }}
           tags: ${{ needs.check-release-config.outputs.upload-tags }}

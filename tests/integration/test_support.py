@@ -16,6 +16,53 @@ VERIFY = ROOT / "spread/lib/verify_dbt.py"
 verify_dbt = runpy.run_path(str(VERIFY))["verify_dbt"]
 
 
+class ReleaseTagTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.recipe = Path(self.directory.name, "rockcraft.yaml")
+        self.recipe.write_text('version: "1.2.3"\nbase: bare\nbuild-base: ubuntu@26.04\n')
+
+    def run_tag_script(self, script, *args):
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script, "test", *args],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def test_sbom_uses_release_or_configured_tag_not_override(self):
+        script = '. .github/scripts/release_tags.sh; sbom_tag "$@"'
+        cases = (
+            ("workflow_dispatch", "", "configured-edge", "configured-edge"),
+            ("release", "v1.2.3", "configured-edge", "1.2.3-26.04"),
+            ("release", "v1.2.3-rc1", "configured-edge", "1.2.3-rc1-26.04_edge"),
+        )
+        for event, release, default, expected in cases:
+            with self.subTest(event=event, release=release):
+                result = self.run_tag_script(
+                    script, str(self.recipe), event, release, default, "ignored-tag"
+                )
+                self.assertEqual(result, expected)
+
+    def test_scan_targets_include_configured_and_released_tags(self):
+        script = r'''
+            . .github/scripts/release_tags.sh
+            release_scan_tags() { printf '%s\n' "1.2.3-26.04"; }
+            fetch_manifest() {
+                local tag=${1##*:}
+                printf '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"},"digest":"%s"}]}' "$tag"
+            }
+            scan_targets "$1" example/repo dbt configured-edge ignored-tag
+        '''
+        targets = json.loads(self.run_tag_script(script, str(self.recipe)))
+        self.assertEqual(
+            [target["tag"] for target in targets],
+            ["configured-edge", "edge", "latest", "1.2.3-26.04"],
+        )
+
+
 class ReportingTests(unittest.TestCase):
     def render(self, files):
         with tempfile.TemporaryDirectory() as directory:

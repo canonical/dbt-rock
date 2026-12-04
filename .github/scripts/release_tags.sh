@@ -61,11 +61,9 @@ upload_tags() {
 }
 
 sbom_tag() {
-  local recipe=$1 event_name=$2 release_tag=$3 default_tag=$4 override_tag=$5
+  local recipe=$1 event_name=$2 release_tag=$3 default_tag=$4
   local values base
-  if [[ -n "$override_tag" ]]; then
-    printf '%s\n' "$override_tag"
-  elif [[ "$event_name" == release && "$release_tag" == v* ]]; then
+  if [[ "$event_name" == release && "$release_tag" == v* ]]; then
     values=$(recipe_version_and_base "$recipe") || return
     base=${values#*$'\n'}
     release_image_tag "${release_tag#v}" "$base"
@@ -129,23 +127,19 @@ fetch_manifest() {
 }
 
 scan_targets() {
-  local recipe=$1 repo=$2 image=$3 default_tag=$4 override_tag=$5
+  local recipe=$1 repo=$2 image=$3 default_tag=$4
   local values base releases tag image_ref raw inspect_json digest arch status
   local -a candidates=()
   local -A seen_tags=() seen_digests=()
   local result='[]'
 
-  if [[ -n "$override_tag" ]]; then
-    candidates=("$override_tag")
-  else
-    values=$(recipe_version_and_base "$recipe") || return
-    base=${values#*$'\n'}
-    candidates=("$default_tag" edge latest)
-    releases=$(release_scan_tags "$repo" "$base") || return
-    while IFS= read -r tag; do
-      [[ -n "$tag" ]] && candidates+=("$tag")
-    done <<< "$releases"
-  fi
+  values=$(recipe_version_and_base "$recipe") || return
+  base=${values#*$'\n'}
+  candidates=("$default_tag" edge latest)
+  releases=$(release_scan_tags "$repo" "$base") || return
+  while IFS= read -r tag; do
+    [[ -n "$tag" ]] && candidates+=("$tag")
+  done <<< "$releases"
 
   for tag in "${candidates[@]}"; do
     [[ -n "$tag" && -z "${seen_tags[$tag]+x}" ]] || continue

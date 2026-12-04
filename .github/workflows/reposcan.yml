@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
 
       - name: Scan repository
-        uses: canonical/reposcan@6e43612f4e58a040defffb80a5b35f39845812b5 # action.yml revision
+        uses: canonical/reposcan@760e06d3db4a95bba2697fd586aa815975682428 # v0.2.1
         with:
           secrets: true
           sast: true

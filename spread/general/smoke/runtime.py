@@ -6,10 +6,10 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tomllib
 
 import dbt
 from dbt.adapters.factory import FACTORY
-import yaml
 
 
 assert os.geteuid() != 0, "The rock must run as a non-root user"
@@ -22,8 +22,8 @@ for required_dir in (
 ):
     assert required_dir.is_dir(), f"Missing dbt runtime directory: {required_dir}"
 
-recipe = yaml.safe_load(Path("/rockcraft.yaml").read_text())
-for requirement in recipe["parts"]["dbt"]["python-packages"]:
+project = tomllib.loads(Path("/pyproject.toml").read_text())
+for requirement in project["project"]["dependencies"]:
     match = re.fullmatch(r"(dbt-[a-z0-9_-]+)(?:\[[^\]]*\])?==(.+)", requirement)
     assert match, f"Update this check for requirement {requirement!r}"
     package, expected = match.groups()
@@ -78,8 +78,15 @@ import pyodbc
 
 for name in ("PyHive", "thrift", "thrift_sasl", "pure-sasl", "pyodbc"):
     print(f"{name}: {importlib.metadata.version(name)}")
-thrift_pin = re.search(r'"thrift==([^"]+)"', recipe["parts"]["dbt"]["override-build"])
-assert thrift_pin, "rockcraft.yaml no longer overrides the thrift version"
+thrift_pin = next(
+    (
+        re.fullmatch(r"thrift==(.+)", requirement)
+        for requirement in project["tool"]["uv"]["override-dependencies"]
+        if requirement.startswith("thrift==")
+    ),
+    None,
+)
+assert thrift_pin, "pyproject.toml no longer overrides the thrift version"
 assert importlib.metadata.version("thrift") == thrift_pin[1], "thrift override not applied"
 print(f"pyodbc driver manager: {pyodbc.drivers()=}")
 

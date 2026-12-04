@@ -4,11 +4,6 @@ on:
   release:
     types: [published]
   workflow_dispatch:
-    inputs:
-      image-tag:
-        description: "Published GHCR image tag to scan (defaults to the tag from .github/ci.yaml)"
-        required: false
-        type: string
 
 permissions: {}
 
@@ -56,7 +51,7 @@ jobs:
       - name: Read .github/ci.yaml
         id: read-ci-config
         if: steps.check-vars.outputs.enabled == 'true'
-        uses: canonical/rocks-actions/actions/read-ci-config@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
+        uses: canonical/rocks-actions/actions/read-ci-config@7696c57813d853d26ca98c9687ced97faf87feab # v1.4.2
 
       - name: Build OCI SBOM matrix
         id: matrix
@@ -65,12 +60,10 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           BUILD_MATRIX: ${{ steps.read-ci-config.outputs.build-matrix }}
-          IMAGE_TAG_OVERRIDE: ${{ inputs.image-tag }}
         run: |
           source .github/scripts/release_tags.sh
           default_tag=$(jq -r '.include[0].tag' <<< "$BUILD_MATRIX")
-          resolved_tag=$(sbom_tag rockcraft.yaml "$EVENT_NAME" "$RELEASE_TAG" \
-            "$default_tag" "$IMAGE_TAG_OVERRIDE")
+          resolved_tag=$(sbom_tag rockcraft.yaml "$EVENT_NAME" "$RELEASE_TAG" "$default_tag")
           oci_matrix=$(jq -c --arg tag "$resolved_tag" '
             {
               include: [
@@ -112,7 +105,8 @@ jobs:
       - name: Generate and publish source SBOM
         id: generate-sboms
         timeout-minutes: 720
-        uses: canonical/cs-github-actions/generate-sboms@3f438bcafa8d6584fc573c1a9b688a88e9037d69
+        # This repository has no release tags; pin a main snapshot.
+        uses: canonical/cs-github-actions/generate-sboms@3f438bcafa8d6584fc573c1a9b688a88e9037d69 # main snapshot
         with:
           department: ${{ vars.SBOM_DEPARTMENT }}
           team: ${{ vars.SBOM_TEAM }}
@@ -125,7 +119,7 @@ jobs:
 
       - name: Upload source SBOM reports
         if: always() && steps.generate-sboms.outputs.results-location != ''
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v4
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: sbom-source
           path: ${{ steps.generate-sboms.outputs.results-location }}
@@ -238,7 +232,8 @@ jobs:
       - name: Generate and publish OCI image SBOM (${{ matrix.architecture }})
         id: generate-sboms
         timeout-minutes: 720
-        uses: canonical/cs-github-actions/generate-sboms@3f438bcafa8d6584fc573c1a9b688a88e9037d69
+        # This repository has no release tags; pin a main snapshot.
+        uses: canonical/cs-github-actions/generate-sboms@3f438bcafa8d6584fc573c1a9b688a88e9037d69 # main snapshot
         with:
           department: ${{ vars.SBOM_DEPARTMENT }}
           team: ${{ vars.SBOM_TEAM }}
@@ -249,7 +244,7 @@ jobs:
 
       - name: Upload OCI SBOM reports (${{ matrix.architecture }})
         if: always() && steps.generate-sboms.outputs.results-location != ''
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v4
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: sbom-oci-${{ matrix.name }}-${{ matrix.architecture }}
           path: ${{ steps.generate-sboms.outputs.results-location }}

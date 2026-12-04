@@ -5,10 +5,10 @@
     "helpers:pinGitHubActionDigests"
   ],
   "schedule": ["before 6am on monday"],
-  "ignorePaths": ["constraints.txt"],
   "packageRules": [
     {
-      "matchManagers": ["custom.regex"],
+      "matchManagers": ["uv"],
+      "matchPackageNames": ["/^dbt-/"],
       "groupName": "dbt packages"
     },
     {
@@ -19,11 +19,11 @@
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^rockcraft\\.yaml$/"],
+      "managerFilePatterns": ["/^pyproject\\.toml$/"],
       "matchStrings": [
-        "(?<depName>dbt-[a-zA-Z0-9_-]+)(?:\\[[^\\]]*\\])?==(?<currentValue>[^\\s]+)",
-        "\"(?<depName>thrift)==(?<currentValue>[^\\s\"]+)\""
+        "\"thrift==(?<currentValue>[^\\s\"]+)\""
       ],
+      "depNameTemplate": "thrift",
       "datasourceTemplate": "pypi"
     }
   ]

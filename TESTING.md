@@ -370,55 +370,48 @@ certificates and libpq. dbt-postgres (also used by dbt-redshift) depends on
 the build uninstalls it and compiles `psycopg2` at the same version against
 Ubuntu's libpq (`libpq-dev` at build time, `libpq5` at runtime), so security
 fixes come from Ubuntu. Package metadata still lists the `psycopg2-binary`
-requirement, which `pip check` reports as missing; dbt does not check it. The
-smoke task fails if `psycopg2-binary` is installed or if `psycopg2` loads any
-libpq other than `/usr/lib/<triplet>/libpq.so.5`. Other wheels supply some
-native dependencies;
-the import and PostgreSQL connection checks validate the currently pinned
-versions, not every authentication method. pyodbc and thrift have no
-Python 3.14 wheels, so the build compiles them (pyodbc against `unixodbc-dev`).
+requirement, which dependency checkers report as missing; dbt does not check it.
+The smoke task fails if `psycopg2-binary` is installed or if `psycopg2` loads
+any libpq other than `/usr/lib/<triplet>/libpq.so.5`. Other wheels supply some
+native dependencies; the import and PostgreSQL connection checks validate the
+currently pinned versions, not every authentication method. pyodbc and thrift
+have no Python 3.14 wheels, so the build compiles them (pyodbc against
+`unixodbc-dev`).
 dbt-spark caps thrift below 0.23, which has known CVEs, so the build installs the
-fixed thrift version pinned in `rockcraft.yaml` over it; the smoke task checks
-that this version is installed and `pip check` reports the conflict. Spark
-Kerberos authentication may need Kerberos/SASL libraries that are not included.
+fixed thrift version through the UV override in `pyproject.toml`; the smoke task
+checks that this version is installed. Spark Kerberos authentication may need
+Kerberos/SASL libraries that are not included.
 
 ## Supply-chain workflows
 
 - Enable the Renovate GitHub App for the repository. It reads `renovate.json`
-   and proposes updates to the Python package pins in `rockcraft.yaml` and the
-   GitHub Actions dependencies (`constraints.txt` is excluded so Renovate does
-   not override or diverge from `rockcraft.yaml`'s dependency resolution).
-- Transitive Python 3.14 dependencies are pinned in `constraints.txt` (applied
-  automatically by `rockcraft.yaml` via `PIP_CONSTRAINT`) for reproducible
-  builds:
-  - On pull requests, the `check-constraints` job in `rock.yml` verifies that
-    `constraints.txt` exists, is compatible with `rockcraft.yaml`, and pins all
-    resolved transitive dependencies without unused pins. On failure, it
-    uploads a freshly resolved `constraints-txt` artifact.
-  - The `refresh-constraints` workflow (`workflow_dispatch` and weekly Mondays
-    at 06:30 UTC) resolves the latest transitive dependencies from PyPI, writes
-    any added/updated/removed packages to the job summary, and uploads the
-    resolved `constraints-txt` artifact. Scheduled runs fail when drift is
+  and proposes updates to the pinned dbt requirements in `pyproject.toml` and
+  the GitHub Actions dependencies.
+- Python dependencies are locked in `uv.lock`. Rockcraft's `uv` plugin uses
+  that lockfile as the source of truth when it runs `uv sync`:
+  - On pull requests, the `check-lockfile` job in `rock.yml` runs `uv lock
+    --check` to ensure the lock matches `pyproject.toml`.
+  - The `Refresh Python lockfile` workflow (`workflow_dispatch` and weekly Mondays
+    at 06:30 UTC) runs `uv lock --upgrade`, reports the lockfile diff, and
+    uploads the resolved `uv.lock` artifact. Scheduled runs fail when drift is
     detected so maintainers receive GitHub's workflow-failure notification and
-    can commit the updated `constraints.txt` with a signed commit (or run
-    `python3 .github/scripts/constraints.py resolve --output constraints.txt`
-    on Python 3.14).
+    can commit the refreshed lockfile.
 - The `rock` workflow runs a scheduled Pro rebuild every Monday at 07:00 UTC to
-  incorporate Ubuntu 26.04 and ESM security patches into the edge image.
+  incorporate Ubuntu 26.04 and ESM security patches into the edge image. Manual
+  runs on `main` or release tags also publish when GHCR upload is enabled.
 - The `reposcan` workflow scans the repository and uploads SARIF findings to
   GitHub code scanning when repository permissions allow it. Error-level
   findings fail the workflow; results are also available as a workflow artifact.
 - The `threats` monitor scans published GHCR images (both the current edge tag
-  and all published GitHub releases listed by `gh api --paginate`, or a
-  specific `image-tag` on manual dispatch), resolving each tag to its `amd64`
-  and `arm64` manifest
-  digests, with OCI Factory's `Vulnerability-Scan` workflow and prints failed
-  findings via `vulnerability-diagnostics`. Unsuppressed `HIGH`/`CRITICAL` or
-  KEV findings fail the workflow and render a summary table.
+  and all published GitHub releases listed by `gh api --paginate`), resolving
+  each tag to its `amd64` and `arm64` manifest digests, with OCI Factory's
+  `Vulnerability-Scan` workflow and prints failed findings via
+  `vulnerability-diagnostics`. Unsuppressed `HIGH`/`CRITICAL` or KEV findings
+  fail the workflow and render a summary table.
 - The `sbom` workflow runs on published GitHub releases (`release: published`,
   mapping stable `vX.Y.Z` releases to `X.Y.Z-26.04` and prereleases to
-  `<version>-26.04_edge`) and manual `workflow_dispatch` (once merged to
-  `main`, with an optional `image-tag` input). Publish releases via GitHub
+  `<version>-26.04_edge`) and manual `workflow_dispatch` (using the tag from
+  `.github/ci.yaml`). Publish releases via GitHub
   Releases (rather than bare `git tag` pushes) so both `sbom` and the
   `threats` monitor track them. When the `SBOM_DEPARTMENT`,
   `SBOM_TEAM`, `SBOM_PRODUCT_NAME`, and `SBOM_NOTIFICATION_EMAIL` repository

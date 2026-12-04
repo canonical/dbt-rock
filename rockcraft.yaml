@@ -114,46 +114,33 @@ parts:
       - var/lib/dpkg/status.d/*
 
   dbt:
-    plugin: python
+    plugin: uv
     source: .
     after:
       - python3
       - unixodbc
-    # pyodbc and thrift publish no Python 3.14 wheels for the versions
-    # dbt-spark allows, so they are compiled from source, as is psycopg2.
+    build-snaps:
+      - astral-uv/latest/stable
+    # pyodbc and thrift publish no Python 3.14 wheels, so they are compiled
+    # from source, as is psycopg2.
     build-packages:
       - g++
       - libpq-dev
       - python3-dev
-      - python3-pip
       - unixodbc-dev
-    python-packages:
-      - dbt-core==1.12.7
-      - dbt-postgres==1.11.0
-      - dbt-snowflake==1.12.5
-      - dbt-bigquery==1.12.4
-      - dbt-redshift==1.11.2
-      - dbt-athena==1.11.2
-      - dbt-spark[PyHive,odbc]==1.11.1
     # dbt-postgres depends on psycopg2-binary, which bundles its own libpq and
     # OpenSSL. As dbt recommends for production, replace it with psycopg2 of
     # the same version built from source against the system libpq.
-    # dbt-spark caps thrift below 0.23, but CVE-2026-41608, CVE-2026-43871 and
-    # CVE-2026-66053 are fixed only in 0.24.0. thrift has no Python API breaks
-    # in 0.23-0.25, so override the cap until dbt-spark allows a fixed version.
+    # dbt-spark caps thrift below 0.23; the UV override in pyproject.toml pins
+    # the fixed version until dbt-spark allows it.
     override-build: |
-      if [ -s "$CRAFT_PART_SRC/constraints.txt" ]; then
-        export PIP_CONSTRAINT="$CRAFT_PART_SRC/constraints.txt"
-      fi
       craftctl default
-      unset PIP_CONSTRAINT
-      version=$(pip show psycopg2-binary | sed -n 's/^Version: //p')
+      version=$(uv pip show psycopg2-binary | sed -n 's/^Version: //p')
       test -n "$version"
-      pip uninstall -y psycopg2-binary
-      pip install --no-deps --no-binary psycopg2 "psycopg2==$version"
-      pip install --no-deps "thrift==0.25.0"
+      uv pip uninstall -y psycopg2-binary
+      uv pip install --no-deps --no-binary psycopg2 "psycopg2==$version"
       # Remove build-only tools and non-runtime test/header/static-lib artifacts.
-      pip uninstall -y setuptools wheel || true
+      uv pip uninstall -y setuptools wheel || true
       site_pkgs=""
       for candidate in \
         "$CRAFT_PART_INSTALL/usr/lib/python3.14/site-packages" \
