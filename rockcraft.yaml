@@ -135,12 +135,6 @@ parts:
     # the fixed version until dbt-spark allows it.
     override-build: |
       craftctl default
-      version=$(uv pip show psycopg2-binary | sed -n 's/^Version: //p')
-      test -n "$version"
-      uv pip uninstall -y psycopg2-binary
-      uv pip install --no-deps --no-binary psycopg2 "psycopg2==$version"
-      # Remove build-only tools and non-runtime test/header/static-lib artifacts.
-      uv pip uninstall -y setuptools wheel || true
       site_pkgs=""
       for candidate in \
         "$CRAFT_PART_INSTALL/usr/lib/python3.14/site-packages" \
@@ -151,6 +145,15 @@ parts:
         fi
       done
       test -n "$site_pkgs"
+      version=$(uv pip show --target "$site_pkgs" psycopg2-binary \
+        | sed -n 's/^Version: //p')
+      test -n "$version"
+      uv pip uninstall --target "$site_pkgs" -y \
+        psycopg2-binary
+      uv pip install --target "$site_pkgs" --no-deps --no-binary psycopg2 \
+        "psycopg2==$version"
+      # Remove build-only tools and non-runtime test/header/static-lib artifacts.
+      uv pip uninstall --target "$site_pkgs" -y setuptools wheel || true
       rm -rf \
         "$site_pkgs/test" \
         "$site_pkgs"/setuptools* \
