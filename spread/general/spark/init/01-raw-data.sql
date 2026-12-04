@@ -4,14 +4,15 @@ CREATE TABLE IF NOT EXISTS raw.customers (
     id INT,
     first_name STRING,
     last_name STRING,
-    email STRING
+    email STRING,
+    created_at TIMESTAMP
 ) USING parquet;
 
 INSERT OVERWRITE TABLE raw.customers VALUES
-    (1, 'Alice', 'Smith', 'Alice.Smith@Example.com'),
-    (2, 'Bob',   'Jones', 'bob.jones@example.com'),
-    (3, 'Carol', 'White', 'CAROL@EXAMPLE.COM'),
-    (4, 'Dan',   'Brown', 'dan.brown@example.com');
+    (1, 'Alice', 'Smith', 'Alice.Smith@Example.com', TIMESTAMP '2023-12-01 10:00:00'),
+    (2, 'Bob',   'Jones', 'bob.jones@example.com',   TIMESTAMP '2023-12-15 12:30:00'),
+    (3, 'Carol', 'White', 'CAROL@EXAMPLE.COM',       TIMESTAMP '2024-01-02 09:15:00'),
+    (4, 'Dan',   'Brown', 'dan.brown@example.com',   TIMESTAMP '2024-02-20 16:45:00');
 
 CREATE TABLE IF NOT EXISTS raw.orders (
     id INT,

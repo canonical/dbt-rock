@@ -9,11 +9,13 @@
     {
       "matchManagers": ["uv"],
       "matchPackageNames": ["/^dbt-/"],
-      "groupName": "dbt packages"
+      "groupName": "dbt packages",
+      "minimumReleaseAge": "7 days"
     },
     {
       "matchManagers": ["github-actions"],
-      "groupName": "GitHub Actions"
+      "groupName": "GitHub Actions",
+      "minimumReleaseAge": "7 days"
     }
   ],
   "customManagers": [

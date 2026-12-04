@@ -1,4 +1,4 @@
-summary: dbt CLI runs and all official dbt-labs adapters are installed
+summary: dbt CLI runs and all bundled adapters are installed
 
 prepare: |
   mkdir -p output
@@ -12,7 +12,7 @@ execute: |
     -v "$PROJECT_PATH/pyproject.toml":/pyproject.toml:ro \
     --entrypoint python3 "$DBT_IMAGE" /tests/runtime.py
   run_logged docker run --rm --network none --entrypoint dbt "$DBT_IMAGE" --version
-  for adapter in postgres snowflake bigquery redshift athena spark; do
+  for adapter in postgres snowflake bigquery redshift athena spark trino; do
     grep -E "^ +- $adapter: " output/commands.log
   done
   run_logged docker run --rm --network none --entrypoint dbt "$DBT_IMAGE" --help

@@ -12,6 +12,9 @@ prepare: |
   # container mounts, and server-tls/ is mounted only into PostgreSQL. Rock
   # containers get the CA certificates in tls/ and their target/ and logs/.
   mkdir -p output/ca output/server-tls output/tls output/odbc output/target output/logs
+  mkdir -p output/project
+  cp -a "$PROJECT_PATH/spread/shop/." output/project/
+  cp -a shop/. output/project/
   chmod 700 output/ca
   chmod 777 output/target output/logs
 
@@ -89,7 +92,7 @@ execute: |
 
   dbt() {
     docker run --rm --network "$NETWORK" \
-      -v "$PWD/shop":/project:ro \
+      -v "$PWD/output/project":/project:ro \
       -v "$PWD/output/target":/output/target \
       -v "$PWD/output/logs":/output/logs \
       -v "$PWD/output/tls":/tls:ro \
@@ -173,7 +176,7 @@ execute: |
 
   psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
     > output/customer_orders.csv
-  run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
   test "$(psql -Atc "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
 
   # Re-running against existing relations (including incremental ledger) must be idempotent
@@ -182,7 +185,7 @@ execute: |
   test "$(psql -Atc "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
   psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
     > output/customer_orders.csv
-  run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
 
   # SCD Type 2 snapshot must close the previous row and insert the updated version.
   run_logged psql -c "UPDATE raw.customers SET email = 'dan.updated@example.com', created_at = '2024-05-01 00:00:00+00' WHERE id = 4"
@@ -217,7 +220,7 @@ execute: |
   test "$(psql -Atc "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
   psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
     > output/customer_orders.csv
-  run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
   touch output/passed
 
 debug: |

@@ -1,6 +1,6 @@
 name: dbt
 version: "1.0.0-dev6"
-summary: dbt-core and official dbt-labs adapters OSS v1
+summary: dbt-core, dbt-labs adapters, and dbt-trino OSS v1
 description: |
   dbt (data build tool) transforms raw warehouse data into trusted data products.
 
@@ -13,10 +13,11 @@ description: |
   structured context — lineage, tests, contracts, metrics, and governance — that
   explains how your data connects, what it means, and what changes may affect.
 
-  This rock includes dbt-core (v1.12.7) with all official dbt-labs adapters
+  This rock includes dbt-core (v1.x) with dbt-labs adapters
   (from dbt-labs/dbt-adapters) for: PostgreSQL, Snowflake, BigQuery, Redshift,
-  Athena, and Spark. Git and an SSH client are included so that `dbt deps`
-  can install git-sourced packages over HTTPS or SSH. The Spark adapter includes PyHive for the
+  Athena, and Spark, plus the dbt-trino adapter. Git and an SSH client are
+  included so that `dbt deps` can install git-sourced packages over HTTPS or SSH.
+  The Spark adapter includes PyHive for the
   thrift and http methods, and pyodbc with the unixODBC driver manager for the
   odbc method; the vendor ODBC driver itself must be provided by the user.
   PostgreSQL and Redshift use psycopg2 built from source against the system
@@ -135,6 +136,8 @@ parts:
     # the fixed version until dbt-spark allows it.
     override-build: |
       craftctl default
+      # The UV plugin has removed its venv after relocating its contents.
+      unset VIRTUAL_ENV UV_PROJECT_ENVIRONMENT
       site_pkgs=""
       for candidate in \
         "$CRAFT_PART_INSTALL/usr/lib/python3.14/site-packages" \
@@ -148,12 +151,12 @@ parts:
       version=$(uv pip show --target "$site_pkgs" psycopg2-binary \
         | sed -n 's/^Version: //p')
       test -n "$version"
-      uv pip uninstall --target "$site_pkgs" -y \
+      uv pip uninstall --system --target "$site_pkgs" \
         psycopg2-binary
-      uv pip install --target "$site_pkgs" --no-deps --no-binary psycopg2 \
+      uv pip install --system --target "$site_pkgs" --no-deps --no-binary psycopg2 \
         "psycopg2==$version"
       # Remove build-only tools and non-runtime test/header/static-lib artifacts.
-      uv pip uninstall --target "$site_pkgs" -y setuptools wheel || true
+      uv pip uninstall --system --target "$site_pkgs" setuptools wheel
       rm -rf \
         "$site_pkgs/test" \
         "$site_pkgs"/setuptools* \

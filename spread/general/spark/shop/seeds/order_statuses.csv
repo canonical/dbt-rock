@@ -1,5 +1,0 @@
-status,is_completed,description
-completed,true,Order delivered and paid
-pending,false,Order placed but not yet paid
-returned,false,Order returned and refunded
-cancelled,false,Order cancelled before shipping

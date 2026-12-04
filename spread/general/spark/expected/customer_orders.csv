@@ -1,5 +1,0 @@
-customer_id,customer_name,email,total_orders,completed_orders,lifetime_value,first_order_date,last_order_date
-1,Alice Smith,alice.smith@example.com,3,2,40.50,2024-01-05,2024-03-01
-2,Bob Jones,bob.jones@example.com,2,1,100.00,2024-01-20,2024-02-14
-3,Carol White,carol@example.com,1,0,0.00,2024-03-03,2024-03-03
-4,Dan Brown,dan.brown@example.com,0,0,0.00,,

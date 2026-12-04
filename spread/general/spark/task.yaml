@@ -8,6 +8,9 @@ environment:
 prepare: |
   mkdir -p output
   chmod 777 output
+  mkdir -p output/project
+  cp -a "$PROJECT_PATH/spread/shop/." output/project/
+  cp -a shop/. output/project/
   docker network create "$NETWORK"
 
   docker run -d --name "$SPARK_CONTAINER" \
@@ -46,7 +49,7 @@ execute: |
 
   dbt() {
     docker run --rm --network "$NETWORK" \
-      -v "$PWD/shop":/project:ro \
+      -v "$PWD/output/project":/project:ro \
       -v "$PWD/output":/output \
       -w /project \
       -e DBT_PROFILES_DIR=/project \
@@ -86,7 +89,7 @@ execute: |
 
   spark_py csv "SELECT customer_id, customer_name, email, total_orders, completed_orders, lifetime_value, first_order_date, last_order_date FROM analytics.customer_orders ORDER BY customer_id" \
     > output/customer_orders.csv
-  run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
   test "$(spark_py scalar "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
 
   # Re-running dbt build must keep the incremental ledger idempotent (still 3 rows).
@@ -95,7 +98,7 @@ execute: |
   test "$(spark_py scalar "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
   spark_py csv "SELECT customer_id, customer_name, email, total_orders, completed_orders, lifetime_value, first_order_date, last_order_date FROM analytics.customer_orders ORDER BY customer_id" \
     > output/customer_orders.csv
-  run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
 
   # An invalid order status must fail the relationship data test on Spark.
   run_logged spark_py exec "INSERT INTO raw.orders VALUES (7, 3, '2024-04-01', 'unknown', 500)"
@@ -122,7 +125,7 @@ execute: |
   test "$(spark_py scalar "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
   spark_py csv "SELECT customer_id, customer_name, email, total_orders, completed_orders, lifetime_value, first_order_date, last_order_date FROM analytics.customer_orders ORDER BY customer_id" \
     > output/customer_orders.csv
-  run_logged diff -u expected/customer_orders.csv output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
   touch output/passed
 
 debug: |

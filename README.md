@@ -1,7 +1,8 @@
 # dbt rock
 
-This rock packages dbt Core 1.12.7 and the six official dbt-labs adapters:
-PostgreSQL, Snowflake, BigQuery, Redshift, Athena, and Spark. It also
+This rock packages dbt Core 1.x and seven adapters: the six dbt-labs
+adapters PostgreSQL, Snowflake, BigQuery, Redshift, Athena, and Spark, plus
+dbt-trino. It also
 includes git with HTTPS and SSH support so `dbt deps` can install git-hosted
 packages, and builds `psycopg2` from source against Ubuntu's libpq instead of
 using `psycopg2-binary`.
@@ -36,10 +37,11 @@ rockcraft test
 
 The Spread integration suite runs smoke checks, an offline parse for each
 adapter, `dbt deps` from dbt Hub and git packages over HTTPS and SSH, and full
-end-to-end builds against PostgreSQL and Apache Spark Thrift Server containers.
+end-to-end builds against PostgreSQL, Apache Spark Thrift Server, and Trino
+containers.
 See [TESTING.md](TESTING.md) for individual task commands. Pinned
-package versions are listed in [rockcraft.yaml](rockcraft.yaml) and updated
-through Renovate pull requests.
+Python package versions are listed in [pyproject.toml](pyproject.toml) and
+[uv.lock](uv.lock), and updated through Renovate pull requests.
 
 ## Security manifest
 

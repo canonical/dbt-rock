@@ -67,3 +67,12 @@ adapter_contract:
       endpoint: unused
       schema: analytics
       threads: 1
+    trino:
+      type: trino
+      method: none
+      host: localhost
+      port: 8080
+      user: unused
+      database: memory
+      schema: analytics
+      threads: 1
