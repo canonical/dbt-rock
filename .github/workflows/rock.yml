@@ -1,15 +1,229 @@
-name: Rock pipeline
+name: Build, test, and publish rock
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+  schedule:
+    # Weekly Pro rebuild on Monday to incorporate Ubuntu 26.04 and ESM updates.
+    - cron: "0 7 * * 1"
   workflow_dispatch:
 
+permissions: {}
+
+concurrency:
+  group: rock-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+
 jobs:
-  rock:
-    uses: canonical/rocks-actions/.github/workflows/Rock.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
-    secrets: inherit
+  unit-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run integration helper and script unit tests
+        run: python3 -m unittest discover -s tests/integration -p 'test_*.py' -v
+
+  validate-pr:
+    if: github.event_name == 'pull_request'
+    uses: canonical/rocks-actions/.github/workflows/Validate.yaml@7696c57813d853d26ca98c9687ced97faf87feab # v1.4.2
+    permissions:
+      contents: read
+
+  check-lockfile:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.14"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+
+      - name: Check uv.lock matches pyproject.toml
+        run: uv lock --check
+
+  build-pr:
+    needs: [validate-pr, check-lockfile]
+    # Pin before canonical/oci-factory#1345 (craft-actions/rockcraft/pack v1),
+    # which runs sudo without --preserve-env and forwards only CRAFT_*/ROCKCRAFT_*,
+    # stripping CI and GITHUB_STEP_SUMMARY so rockcraft test falls back to lxd-vm.
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main snapshot
+    with:
+      rock-repo: ${{ github.event.pull_request.head.repo.full_name }}
+      rock-repo-commit: ${{ github.event.pull_request.head.sha }}
+      rockfile-directory: "."
+      oci-archive-name: dbt-pr
+      # The rock still builds on its ubuntu@26.04 base inside LXD. Ubuntu 26.04
+      # runners use sudo-rs, which drops CI when craft-actions runs rockcraft,
+      # so Spread cannot allocate its localhost test worker there.
+      arch-map: '{"amd64":["ubuntu-24.04"],"arm64":["ubuntu-24.04-arm"]}'
+      rockcraft-test: true
+    secrets:
+      # OCI Factory embeds this value as URL userinfo, so include the username.
+      # Only pass the repository token for same-repo branches; a base-repo
+      # GITHUB_TOKEN cannot authenticate clones of external fork repositories.
+      source-github-token: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('x-access-token:{0}', secrets.GITHUB_TOKEN) || '' }}
+    permissions:
+      contents: read
+
+  test-pr:
+    needs: build-pr
+    # OCI Factory does not publish workflow release tags; pin a main snapshot.
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main snapshot
+    with:
+      oci-archive-name: dbt-pr
+    permissions:
+      contents: read
+
+  validate-release:
+    # Only reviewed code is released: manual runs on other branches do nothing.
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    uses: canonical/rocks-actions/.github/workflows/Validate.yaml@7696c57813d853d26ca98c9687ced97faf87feab # v1.4.2
+    permissions:
+      contents: read
+
+  check-release-config:
+    needs: validate-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      upload-tags: ${{ steps.tags.outputs.upload-tags }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify release tag commit is reachable from main
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          REF: ${{ github.ref }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          source .github/scripts/release_tags.sh
+          verify_tag_reachable "$REF" "$TARGET_SHA" refs/remotes/origin/main
+
+      - name: Check release configuration
+        env:
+          BUILD_MATRIX: ${{ needs.validate-release.outputs.build-matrix }}
+          UPLOAD_MATRIX: ${{ needs.validate-release.outputs.upload-matrix }}
+        run: |
+          if ! jq -e '.include | length > 0' <<< "$BUILD_MATRIX" >/dev/null; then
+            echo "::error::Release configuration has no images to build."
+            exit 1
+          fi
+          if ! jq -e 'all(.include[]; .["pro-services"] != "" and .["pro-token"] == "UBUNTU_PRO_TOKEN" and .["pro-artifact-passphrase"] == "UBUNTU_PRO_ARTIFACT_PASSPHRASE")' <<< "$BUILD_MATRIX" >/dev/null; then
+            echo "::error::Release images must use the configured Ubuntu Pro secrets."
+            exit 1
+          fi
+          if ! jq -e '.include | length == 0' <<< "$UPLOAD_MATRIX" >/dev/null; then
+            echo "::error::Additional registries require explicit upload credentials in this workflow."
+            exit 1
+          fi
+
+      - name: Validate tag and compute upload tags
+        id: tags
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          source .github/scripts/release_tags.sh
+          tags=$(upload_tags rockcraft.yaml "$REF" "$REF_NAME")
+          echo "upload-tags=$tags" >> "$GITHUB_OUTPUT"
+
+  build-release:
+    needs: [validate-release, check-release-config]
+    strategy:
+      matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
+    # Pin before canonical/oci-factory#1345 (see build-pr comment).
+    uses: canonical/oci-factory/.github/workflows/Build-Rock.yaml@084077d10301b9ede9670aff60f294a0383688f4 # main snapshot
+    with:
+      rock-repo: ${{ github.repository }}
+      rock-repo-commit: ${{ github.sha }}
+      rockfile-directory: ${{ matrix.directory }}
+      oci-archive-name: ${{ matrix.artifact-name }}
+      # Private repositories may not reach OCI Factory's self-hosted runners, so
+      # use GitHub-hosted ones until the repository is public.
+      arch-map: ${{ github.event.repository.visibility != 'public' && '{"amd64":["ubuntu-24.04"],"arm64":["ubuntu-24.04-arm"]}' || needs.validate-release.outputs.arch-map }}
+      rockcraft-test: ${{ matrix.run-tests }}
+      pro-services: ${{ matrix.pro-services }}
+    secrets:
+      source-github-token: x-access-token:${{ secrets.GITHUB_TOKEN }}
+      pro-token: ${{ secrets.UBUNTU_PRO_TOKEN }}
+      pro-artifact-passphrase: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
+    permissions:
+      contents: read
+
+  test-release:
+    needs: [validate-release, build-release]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
+    # OCI Factory does not publish workflow release tags; pin a main snapshot.
+    uses: canonical/oci-factory/.github/workflows/Test-Rock.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main snapshot
+    with:
+      oci-archive-name: ${{ matrix.artifact-name }}
+    secrets:
+      pro-artifact-passphrase: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}
+    permissions:
+      contents: read
+
+  vulnerability-diagnostics:
+    needs: [test-pr, test-release]
+    if: ${{ !cancelled() && (needs.test-pr.result == 'failure' || needs.test-release.result == 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Download vulnerability reports
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: "*.vulnerability-report.json"
+          path: vulnerability-reports
+      - name: Print vulnerability findings
+        run: python3 .github/scripts/report-vulnerabilities.py vulnerability-reports
+
+  upload-release:
+    needs: [validate-release, check-release-config, test-release, unit-tests]
+    if: needs.validate-release.outputs.ghcr-upload == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.validate-release.outputs.build-matrix) }}
     permissions:
       packages: write
+    steps:
+      # Canonical's rocks-actions skips Pro-enabled rocks in public repositories.
+      # This repository publishes them to GHCR as an interim measure, approved
+      # until the rock store is available.
+      # OCI Factory does not publish action release tags; pin a main snapshot.
+      - name: Upload rock to GHCR
+        uses: canonical/oci-factory/.github/actions/upload-rock@011eee0143e93e00d14a8aa3ba188dc15efa106d # main snapshot
+        with:
+          artifact_name: ${{ matrix.artifact-name }}
+          tags: ${{ needs.check-release-config.outputs.upload-tags }}
+          name: ${{ matrix.name }}
+          registry: ghcr.io/${{ github.repository }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+          decrypt-passphrase: ${{ secrets.UBUNTU_PRO_ARTIFACT_PASSPHRASE }}

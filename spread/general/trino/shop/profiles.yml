@@ -1,0 +1,13 @@
+trino_shop:
+  target: dev
+  outputs:
+    dev:
+      type: trino
+      method: none
+      host: "{{ env_var('DBT_TRINO_HOST', 'trino') }}"
+      port: "{{ env_var('DBT_TRINO_PORT', '8080') | as_number }}"
+      user: dbt
+      cert: true
+      database: memory
+      schema: analytics
+      threads: 2

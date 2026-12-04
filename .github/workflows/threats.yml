@@ -5,10 +5,110 @@ on:
   schedule:
     - cron: "0 1 * * *"
 
+permissions: {}
+
 jobs:
-  security:
-    uses: canonical/rocks-actions/.github/workflows/Security.yaml@4eb948fe7f0b1a41bc743f1a35c74180bc852e6a # v1.4.2
-    secrets: inherit
+  prepare:
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: read
+    outputs:
+      scan: ${{ steps.finalize.outputs.scan }}
+      scan-matrix: ${{ steps.finalize.outputs.scan-matrix }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check for rock recipe
+        id: recipe
+        run: |
+          if [ -f rockcraft.yaml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No rockcraft.yaml found; no released image can be scanned."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read .github/ci.yaml
+        id: read-ci-config
+        if: steps.recipe.outputs.exists == 'true'
+        uses: canonical/rocks-actions/actions/read-ci-config@7696c57813d853d26ca98c9687ced97faf87feab # v1.4.2
+
+      - name: Finalize scan configuration
+        id: finalize
+        env:
+          EXISTS: ${{ steps.recipe.outputs.exists }}
+          EVENT_NAME: ${{ github.event_name }}
+          GHCR_SCAN: ${{ steps.read-ci-config.outputs.ghcr-cve-scan }}
+          BUILD_MATRIX: ${{ steps.read-ci-config.outputs.build-matrix }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "$EXISTS" != "true" || "$GHCR_SCAN" != "true" ]] || \
+             ! jq -e '.include | length > 0' <<< "$BUILD_MATRIX" >/dev/null; then
+            echo "scan=false" >> "$GITHUB_OUTPUT"
+            echo 'scan-matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          name=$(jq -r '.include[0].name' <<< "$BUILD_MATRIX")
+          default_tag=$(jq -r '.include[0].tag' <<< "$BUILD_MATRIX")
+          directory=$(jq -r '.include[0].directory' <<< "$BUILD_MATRIX")
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io \
+            --username "$ACTOR" --password-stdin
+          source .github/scripts/release_tags.sh
+          targets_json=$(scan_targets rockcraft.yaml "$REPO" "$name" "$default_tag")
+          scan_matrix=$(jq -c --arg name "$name" --arg dir "$directory" \
+            '{include: [ .[] | {name: $name, tag: .tag, architecture: .architecture, digest: .digest, directory: $dir} ]}' <<< "$targets_json")
+          if jq -e '.include | length > 0' <<< "$scan_matrix" >/dev/null; then
+            echo "scan=true" >> "$GITHUB_OUTPUT"
+            echo "scan-matrix=$scan_matrix" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "schedule" ]]; then
+            echo "::error::No published GHCR images found to scan."
+            exit 1
+          else
+            echo "::warning::No published GHCR images found to scan yet; skipping scan."
+            echo "scan=false" >> "$GITHUB_OUTPUT"
+            echo 'scan-matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+          fi
+
+  security:
+    name: Run scan (${{ matrix.tag }}, ${{ matrix.architecture }})
+    needs: prepare
+    if: needs.prepare.outputs.scan == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.scan-matrix) }}
+    # OCI Factory does not publish workflow release tags; pin a main snapshot.
+    uses: canonical/oci-factory/.github/workflows/Vulnerability-Scan.yaml@011eee0143e93e00d14a8aa3ba188dc15efa106d # main snapshot
+    with:
+      oci-image-name: ghcr.io/${{ github.repository }}/${{ matrix.name }}@${{ matrix.digest }}
+      # Vulnerability-Scan's issue job requires an undeclared ROCKSBOT_TOKEN via
+      # `secrets: inherit`, which would also expose this repository's Ubuntu Pro
+      # secrets. Failing the scan job surfaces findings without sharing secrets.
+      create-issue: false
+      trivyignore-path: ${{ matrix.directory }}/.trivyignore
+    permissions:
+      contents: read
+      packages: read
+
+  vulnerability-diagnostics:
+    needs: [security]
+    if: ${{ !cancelled() && needs.security.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Download vulnerability reports
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: "*.vulnerability-report.json"
+          path: vulnerability-reports
+      - name: Print vulnerability findings
+        run: python3 .github/scripts/report-vulnerabilities.py vulnerability-reports

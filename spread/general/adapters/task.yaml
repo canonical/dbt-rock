@@ -1,0 +1,68 @@
+summary: parse a project with every adapter and check Spark client libraries offline
+
+prepare: |
+  mkdir -p output
+  chmod 777 output
+
+execute: |
+  set -euo pipefail
+  . "$PROJECT_PATH/spread/lib/logging.sh"
+  dbt_offline() {
+    local name="$1"
+    shift
+    run_logged docker run --rm --network none \
+      -v "$PWD/project":/project:ro \
+      -v "$PWD/output":/output \
+      -w /project \
+      -e DBT_PROFILES_DIR=/project \
+      -e DBT_TARGET_PATH="/output/$name/target" \
+      -e DBT_LOG_PATH="/output/$name/logs" \
+      --entrypoint dbt "$DBT_IMAGE" \
+      --no-use-colors --no-partial-parse "$@"
+  }
+
+  for adapter in postgres snowflake bigquery redshift athena spark trino; do
+    dbt_offline "$adapter" --warn-error parse --target "$adapter"
+    run_logged python3 verify.py "$adapter"
+  done
+
+  # Without a server these connections must fail inside the client libraries,
+  # never due to missing runtime imports or packaging dependencies.
+  for target in postgres snowflake bigquery redshift athena trino; do
+    if dbt_offline "debug-$target" debug --connection --target "$target" \
+        > "output/debug-$target.log" 2>&1; then
+      echo "dbt debug unexpectedly connected for $target" >&2
+      exit 1
+    fi
+    if grep -Eiq "ModuleNotFoundError|ImportError|additional dependencies" "output/debug-$target.log"; then
+      cat "output/debug-$target.log" >&2
+      echo "Adapter runtime dependency failed to load for $target" >&2
+      exit 1
+    fi
+  done
+
+  # dbt-spark reports "additional dependencies" when PyHive or pyodbc is absent.
+  for target in spark spark_http spark_odbc; do
+    if dbt_offline "debug-$target" debug --connection --target "$target" \
+        > "output/debug-$target.log" 2>&1; then
+      echo "dbt debug unexpectedly connected for $target" >&2
+      exit 1
+    fi
+    if grep -i "additional dependencies" "output/debug-$target.log"; then
+      echo "dbt-spark client libraries are missing for $target" >&2
+      exit 1
+    fi
+  done
+  grep -E "TTransportException|Could not connect" output/debug-spark.log
+  grep -E "ConnectionRefusedError|Connection refused" output/debug-spark_http.log
+  grep -F "[unixODBC][Driver Manager]Can't open lib '/opt/missing/libsparkodbc_sb64.so'" \
+    output/debug-spark_odbc.log
+  touch output/passed
+
+debug: |
+  if [ -f output/commands.log ]; then cat output/commands.log; fi
+  find output -name dbt.log -exec tail -n 100 {} \;
+
+restore: |
+  python3 "$PROJECT_PATH/spread/lib/report.py" "$SPREAD_TASK" output
+  rm -rf output

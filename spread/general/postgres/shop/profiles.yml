@@ -1,0 +1,14 @@
+shop:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DBT_PG_HOST', 'postgres') }}"
+      port: 5432
+      user: dbt
+      password: "{{ env_var('DBT_PG_PASSWORD') }}"
+      dbname: warehouse
+      schema: analytics
+      sslmode: "{{ env_var('DBT_PG_SSLMODE', 'verify-full') }}"
+      sslrootcert: "{{ env_var('DBT_PG_SSLROOTCERT', '/tls/ca.crt') }}"
+      threads: 4

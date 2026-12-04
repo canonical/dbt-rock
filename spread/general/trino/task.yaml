@@ -1,0 +1,109 @@
+summary: run a dbt-trino project with seeds, models, data tests, and docs against a local Trino memory catalog
+
+environment:
+  NETWORK: dbt-trino-test
+  TRINO_CONTAINER: dbt-test-trino
+  TRINO_IMAGE: trinodb/trino:478
+
+prepare: |
+  mkdir -p output
+  chmod 777 output
+  mkdir -p output/project
+  cp -a "$PROJECT_PATH/spread/shop/." output/project/
+  cp -a shop/. output/project/
+  docker network create "$NETWORK"
+
+  docker run -d --name "$TRINO_CONTAINER" \
+    --network "$NETWORK" --network-alias trino \
+    -v "$PWD/catalog/memory.properties":/etc/trino/catalog/memory.properties:ro \
+    "$TRINO_IMAGE"
+
+  for _ in $(seq 90); do
+    if docker logs "$TRINO_CONTAINER" 2>&1 | grep -q "======== SERVER STARTED ========"; then
+      break
+    fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$TRINO_CONTAINER")" != true ]; then
+      break
+    fi
+    sleep 2
+  done
+  docker logs "$TRINO_CONTAINER" 2>&1 | grep "======== SERVER STARTED ========"
+
+  docker run --rm --network "$NETWORK" \
+    -v "$PWD/query.py":/query.py:ro \
+    -v "$PWD/init/01-raw-data.sql":/init.sql:ro \
+    --entrypoint python3 "$DBT_IMAGE" /query.py file /init.sql
+  test "$(docker run --rm --network "$NETWORK" \
+    -v "$PWD/query.py":/query.py:ro \
+    --entrypoint python3 "$DBT_IMAGE" /query.py scalar \
+    "SELECT count(*) FROM memory.raw.orders")" = "6"
+
+execute: |
+  set -euo pipefail
+  . "$PROJECT_PATH/spread/lib/logging.sh"
+
+  dbt() {
+    docker run --rm --network "$NETWORK" \
+      -v "$PWD/output/project":/project:ro \
+      -v "$PWD/output":/output \
+      -w /project \
+      -e DBT_PROFILES_DIR=/project \
+      -e DBT_TARGET_PATH=/output/target \
+      -e DBT_LOG_PATH=/output/logs \
+      -e DBT_TRINO_PORT="${DBT_TEST_TRINO_PORT:-8080}" \
+      --entrypoint dbt "$DBT_IMAGE" --warn-error --no-use-colors --no-partial-parse "$@"
+  }
+  trino_py() {
+    docker run --rm --network "$NETWORK" \
+      -v "$PWD/query.py":/query.py:ro \
+      --entrypoint python3 "$DBT_IMAGE" /query.py "$@"
+  }
+  verify() {
+    run_logged python3 "$PROJECT_PATH/spread/lib/verify_dbt.py" trino trino_shop "$@"
+  }
+
+  run_logged dbt debug
+  run_logged dbt seed
+  verify seed seed
+  run_logged dbt run
+  verify run model
+  run_logged dbt test
+  verify test test
+  run_logged dbt docs generate
+  verify docs
+
+  trino_py csv "SELECT customer_id, customer_name, email, total_orders, completed_orders, lifetime_value, first_order_date, last_order_date FROM memory.analytics.customer_orders ORDER BY customer_id" \
+    > output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
+  test "$(trino_py scalar "SELECT count(*) FROM memory.analytics.completed_order_ledger")" = "3"
+
+  run_logged dbt build
+  verify build seed model test
+  trino_py csv "SELECT customer_id, customer_name, email, total_orders, completed_orders, lifetime_value, first_order_date, last_order_date FROM memory.analytics.customer_orders ORDER BY customer_id" \
+    > output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
+  test "$(trino_py scalar "SELECT count(*) FROM memory.analytics.completed_order_ledger")" = "3"
+
+  run_logged trino_py exec "INSERT INTO memory.raw.orders VALUES (7, 4, DATE '2024-04-04', 'completed', 2500)"
+  run_logged dbt build
+  verify updated-build seed model test
+  test "$(trino_py scalar "SELECT count(*) FROM memory.analytics.completed_order_ledger")" = "4"
+  test "$(trino_py scalar "SELECT lifetime_value, total_orders FROM memory.analytics.customer_orders WHERE customer_id = 4")" = "25.00,1"
+  touch output/passed
+
+debug: |
+  if ! docker logs "$TRINO_CONTAINER" | tail -n 200; then echo "Trino container logs unavailable."; fi
+  if [ -f output/commands.log ]; then cat output/commands.log; fi
+  if [ -f output/logs/dbt.log ]; then tail -n 200 output/logs/dbt.log; fi
+
+restore: |
+  mkdir -p output
+  if docker container inspect "$TRINO_CONTAINER" >/dev/null 2>&1; then
+    docker logs "$TRINO_CONTAINER" > output/trino.log 2>&1
+    docker rm --force "$TRINO_CONTAINER"
+  fi
+  python3 "$PROJECT_PATH/spread/lib/report.py" "$SPREAD_TASK" output
+  if docker network inspect "$NETWORK" >/dev/null 2>&1; then
+    docker network rm "$NETWORK"
+  fi
+  rm -rf output
