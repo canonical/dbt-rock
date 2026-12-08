@@ -1,0 +1,25 @@
+name: trino_shop
+version: "1.0.0"
+config-version: 2
+profile: trino_shop
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  trino_shop:
+    staging:
+      +materialized: view
+    intermediate:
+      +materialized: ephemeral
+    marts:
+      +materialized: table
+      +on_table_exists: drop
+
+seeds:
+  trino_shop:
+    order_statuses:
+      +column_types:
+        status: varchar
+        is_completed: boolean
+        description: varchar

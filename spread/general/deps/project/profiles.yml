@@ -1,0 +1,12 @@
+deps_contract:
+  target: postgres
+  outputs:
+    postgres:
+      type: postgres
+      host: localhost
+      port: 5432
+      user: unused
+      password: unused
+      dbname: warehouse
+      schema: analytics
+      threads: 1

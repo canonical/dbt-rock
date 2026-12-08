@@ -1,0 +1,52 @@
+project: dbt-rock
+
+backends:
+  craft:
+    type: craft
+    # CI runs the system matching the runner, which is Ubuntu 24.04.
+    systems:
+      - ubuntu-26.04
+      - ubuntu-24.04
+
+suites:
+  spread/general/:
+    summary: General integration tests
+
+    environment:
+      DBT_IMAGE: dbt:test
+      # The CI backend runs on localhost, so this host path is also accessible
+      # to the test worker. Local VM runs leave it empty.
+      TEST_SUMMARY_PATH: "$(HOST: printf '%s' \"${GITHUB_STEP_SUMMARY:-}\")"
+
+    prepare: |
+      if ! command -v docker >/dev/null; then
+        sudo snap install docker
+      fi
+
+      # For 'rockcraft.skopeo'
+      if ! command -v rockcraft.skopeo >/dev/null; then
+        sudo snap install --classic rockcraft
+      fi
+
+      # Wait for docker daemon to come online
+      for _ in $(seq 10); do
+        if docker images >/dev/null 2>&1; then break; fi
+        sleep 2
+      done
+      docker images >/dev/null
+
+      # Load the rock into docker
+      sudo rockcraft.skopeo --insecure-policy copy "oci-archive:$CRAFT_ARTIFACT" "docker-daemon:$DBT_IMAGE"
+
+    restore: |
+      docker image rm --force "$DBT_IMAGE"
+
+exclude:
+  - .git
+  # Do not exclude *.rock: Spread transfers $CRAFT_ARTIFACT into the worker.
+  - .craft-spread*
+  - .spread-reuse*
+  - bundles
+  - spread/**/output
+
+kill-timeout: 1h

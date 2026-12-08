@@ -1,0 +1,241 @@
+summary: run a mounted dbt project (TLS verify-full, incremental, snapshot, freshness, retry, run-operation, docs, ODBC) against PostgreSQL
+
+environment:
+  NETWORK: dbt-test
+  PG_CONTAINER: dbt-test-postgres
+  PG_IMAGE: postgres:16
+  PG_PASSWORD: dbt
+
+prepare: |
+  # The rock's non-root user must be able to write target/ and logs/.
+  # Private keys never reach the rock: CA keys stay in output/ca, which no
+  # container mounts, and server-tls/ is mounted only into PostgreSQL. Rock
+  # containers get the CA certificates in tls/ and their target/ and logs/.
+  mkdir -p output/ca output/server-tls output/tls output/odbc output/target output/logs
+  mkdir -p output/project
+  cp -a "$PROJECT_PATH/spread/shop/." output/project/
+  cp -a shop/. output/project/
+  chmod 700 output/ca
+  chmod 777 output/target output/logs
+
+  # Generate a local test CA, an untrusted CA, and a server certificate with
+  # SAN=DNS:postgres so dbt connects with sslmode=verify-full.
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout output/ca/ca.key -out output/tls/ca.crt -days 2 -subj "/CN=dbt-test-ca" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout output/ca/wrong-ca.key -out output/tls/wrong-ca.crt -days 2 -subj "/CN=dbt-wrong-ca" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign"
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout output/server-tls/server.key -out output/ca/server.csr -subj "/CN=postgres"
+  cat > output/ca/server.ext <<'EOF'
+  basicConstraints=CA:FALSE
+  keyUsage=critical,digitalSignature,keyEncipherment
+  extendedKeyUsage=serverAuth
+  subjectAltName=DNS:postgres
+  EOF
+  openssl x509 -req -in output/ca/server.csr -CA output/tls/ca.crt -CAkey output/ca/ca.key \
+    -CAserial output/ca/ca.srl -CAcreateserial -out output/server-tls/server.crt -days 2 \
+    -extfile output/ca/server.ext
+  # Readable by the postgres init user; 02-ssl.sh copies server.key into
+  # $PGDATA with mode 0600.
+  chmod 644 output/tls/ca.crt output/tls/wrong-ca.crt \
+    output/server-tls/server.crt output/server-tls/server.key
+
+  # Unpack Ubuntu's PostgreSQL ODBC driver to test the rock's compiled pyodbc
+  # and staged unixODBC libraries against a real .so driver.
+  sudo apt-get update -qq
+  (cd output/odbc && apt-get download odbc-postgresql)
+  dpkg-deb -x output/odbc/odbc-postgresql_*.deb output/odbc/pkg
+  driver_so=$(find output/odbc/pkg -name psqlodbcw.so -print -quit)
+  test -n "$driver_so"
+  cp "$driver_so" output/odbc/psqlodbcw.so
+  cat > output/odbc/odbcinst.ini <<'EOF'
+  [PostgreSQL Unicode]
+  Driver = /odbc/psqlodbcw.so
+  EOF
+  cat > output/odbc/odbc.ini <<'EOF'
+  [warehouse]
+  Driver = PostgreSQL Unicode
+  Servername = postgres
+  Port = 5432
+  Database = warehouse
+  SSLmode = verify-full
+  EOF
+  chmod -R a+rX output/odbc
+
+  docker network create "$NETWORK"
+
+  # init/* is executed by the postgres entrypoint on first start
+  docker run -d --name "$PG_CONTAINER" \
+    --network "$NETWORK" --network-alias postgres \
+    -e POSTGRES_USER=dbt \
+    -e POSTGRES_PASSWORD="$PG_PASSWORD" \
+    -e POSTGRES_DB=warehouse \
+    -v "$PWD/init":/docker-entrypoint-initdb.d:ro \
+    -v "$PWD/output/server-tls":/tls:ro \
+    "$PG_IMAGE"
+
+  # The init phase only listens on a unix socket, so a TCP check succeeds
+  # once init scripts have finished and the final server is accepting.
+  for _ in $(seq 60); do
+    docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U dbt -d warehouse && break
+    sleep 2
+  done
+  docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U dbt -d warehouse
+
+execute: |
+  set -euo pipefail
+  . "$PROJECT_PATH/spread/lib/logging.sh"
+
+  dbt() {
+    docker run --rm --network "$NETWORK" \
+      -v "$PWD/output/project":/project:ro \
+      -v "$PWD/output/target":/output/target \
+      -v "$PWD/output/logs":/output/logs \
+      -v "$PWD/output/tls":/tls:ro \
+      -w /project \
+      -e DBT_PROFILES_DIR=/project \
+      -e DBT_TARGET_PATH=/output/target \
+      -e DBT_LOG_PATH=/output/logs \
+      -e DBT_PG_PASSWORD="${DBT_TEST_PASSWORD:-$PG_PASSWORD}" \
+      -e DBT_PG_SSLMODE="${DBT_TEST_SSLMODE:-verify-full}" \
+      -e DBT_PG_SSLROOTCERT="${DBT_TEST_SSLROOTCERT:-/tls/ca.crt}" \
+      --entrypoint dbt "$DBT_IMAGE" --warn-error --no-use-colors --no-partial-parse "$@"
+  }
+  psql() {
+    docker exec -i "$PG_CONTAINER" psql -U dbt -d warehouse -v ON_ERROR_STOP=1 "$@"
+  }
+
+  verify() {
+    run_logged python3 "$PROJECT_PATH/spread/lib/verify_dbt.py" postgres shop "$@"
+  }
+
+  # Full debug checks the project, profile, git dependency and TLS connection.
+  run_logged dbt debug
+  grep -E "git \[OK found\]" output/commands.log
+  run_logged dbt ls --resource-type model --output name
+  for model_name in \
+    stg_customers stg_orders int_customer_order_metrics \
+    completed_order_ledger customer_orders; do
+    grep -Fx "$model_name" output/commands.log
+  done
+  run_logged dbt compile
+  test -s output/target/compiled/shop/models/marts/customer_orders.sql
+  run_logged dbt source freshness
+  verify freshness
+  run_logged dbt seed
+  verify seed seed
+  run_logged dbt run
+  verify run model
+  run_logged dbt snapshot
+  verify snapshot snapshot
+  run_logged dbt test
+  verify test test
+  run_logged dbt docs generate
+  verify docs
+  run_logged dbt run-operation count_completed_orders --args '{min_amount: 20}'
+  grep -F "completed_orders_above_threshold=2" output/commands.log
+
+  # Exercise compiled pyodbc + staged unixODBC (odbcinst, isql) with a real .so driver over TLS.
+  run_logged docker run --rm --network "$NETWORK" \
+    -v "$PWD/verify_odbc.py":/verify_odbc.py:ro \
+    -v "$PWD/output/tls":/tls:ro \
+    -v "$PWD/output/odbc":/odbc:ro \
+    -e DBT_PG_PASSWORD="$PG_PASSWORD" \
+    -e ODBCSYSINI=/odbc \
+    -e ODBCINI=/odbc/odbc.ini \
+    -e PGSSLROOTCERT=/tls/ca.crt \
+    --entrypoint python3 "$DBT_IMAGE" /verify_odbc.py
+
+  if DBT_TEST_PASSWORD=incorrect run_logged dbt debug --connection; then
+    echo "dbt unexpectedly connected with an invalid password." >&2
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+  grep -F "password authentication failed" output/commands.log
+
+  if DBT_TEST_SSLMODE=disable run_logged dbt debug --connection; then
+    echo "dbt unexpectedly connected without TLS to a hostssl server." >&2
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+  grep -E "no encryption|SSL off" output/commands.log
+
+  if DBT_TEST_SSLROOTCERT=/tls/wrong-ca.crt run_logged dbt debug --connection; then
+    echo "dbt unexpectedly trusted a server certificate from an unknown CA." >&2
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+  grep -F "certificate verify failed" output/commands.log
+
+  psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
+    > output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
+  test "$(psql -Atc "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
+
+  # Re-running against existing relations (including incremental ledger) must be idempotent
+  run_logged dbt build
+  verify build seed model snapshot test
+  test "$(psql -Atc "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
+  psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
+    > output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
+
+  # SCD Type 2 snapshot must close the previous row and insert the updated version.
+  run_logged psql -c "UPDATE raw.customers SET email = 'dan.updated@example.com', created_at = '2024-05-01 00:00:00+00' WHERE id = 4"
+  run_logged dbt snapshot
+  verify snapshot-update snapshot
+  test "$(psql -Atc "SELECT count(*) || ',' || count(*) FILTER (WHERE dbt_valid_to IS NOT NULL) FROM analytics.customers_snapshot WHERE id = 4")" = "2,1"
+  run_logged psql -c "UPDATE raw.customers SET email = 'dan.brown@example.com', created_at = '2024-02-20 16:45:00+00' WHERE id = 4"
+  run_logged psql -c "DROP TABLE analytics.customers_snapshot"
+
+  # A broken source relationship must cause dbt to fail, and `dbt retry` must
+  # re-run only that failed test once the underlying row is fixed.
+  run_logged psql -c "UPDATE raw.orders SET status = 'unknown' WHERE id = 6"
+  if run_logged dbt test --select stg_orders; then
+    echo "dbt tests unexpectedly accepted an invalid order status." >&2
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+  verify negative-data test
+  run_logged psql -c "UPDATE raw.orders SET status = 'cancelled' WHERE id = 6"
+  run_logged dbt retry
+  verify retry test
+
+  run_logged psql -c "INSERT INTO raw.orders VALUES (7, 4, '2024-04-04', 'completed', 2500)"
+  run_logged dbt build
+  verify updated-build seed model snapshot test
+  test "$(psql -Atc "SELECT count(*) FROM analytics.completed_order_ledger")" = "4"
+  test "$(psql -Atc "SELECT lifetime_value || ',' || total_orders FROM analytics.customer_orders WHERE customer_id = 4")" = "25.00,1"
+  run_logged psql -c "DELETE FROM raw.orders WHERE id = 7"
+  run_logged dbt build --full-refresh
+  verify full-refresh seed model snapshot test
+  test "$(psql -Atc "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
+  psql -c "COPY (SELECT * FROM analytics.customer_orders ORDER BY customer_id) TO STDOUT WITH CSV HEADER" \
+    > output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
+  touch output/passed
+
+debug: |
+  if ! docker logs "$PG_CONTAINER" | tail -n 200; then echo "PostgreSQL container logs unavailable."; fi
+  if [ -f output/commands.log ]; then cat output/commands.log; fi
+  if [ -f output/logs/dbt.log ]; then tail -n 200 output/logs/dbt.log; fi
+
+restore: |
+  mkdir -p output
+  if docker container inspect "$PG_CONTAINER" >/dev/null 2>&1; then
+    docker logs "$PG_CONTAINER" > output/postgres.log 2>&1
+    docker rm --force "$PG_CONTAINER"
+  fi
+  python3 "$PROJECT_PATH/spread/lib/report.py" "$SPREAD_TASK" output
+  if docker network inspect "$NETWORK" >/dev/null 2>&1; then
+    docker network rm "$NETWORK"
+  fi
+  rm -rf output

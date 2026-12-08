@@ -1,0 +1,31 @@
+name: spark_shop
+version: "1.0.0"
+config-version: 2
+profile: spark_shop
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  spark_shop:
+    staging:
+      +materialized: view
+    intermediate:
+      +materialized: ephemeral
+    marts:
+      +materialized: table
+      +file_format: parquet
+
+seeds:
+  spark_shop:
+    +file_format: parquet
+    order_statuses:
+      +column_types:
+        status: string
+        is_completed: boolean
+        description: string

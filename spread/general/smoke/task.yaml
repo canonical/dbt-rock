@@ -1,0 +1,38 @@
+summary: dbt CLI runs and all bundled adapters are installed
+
+prepare: |
+  mkdir -p output
+
+execute: |
+  set -euo pipefail
+  . "$PROJECT_PATH/spread/lib/logging.sh"
+
+  run_logged docker run --rm --network none \
+    -v "$PWD/runtime.py":/tests/runtime.py:ro \
+    -v "$PROJECT_PATH/pyproject.toml":/pyproject.toml:ro \
+    --entrypoint python3 "$DBT_IMAGE" /tests/runtime.py
+  run_logged docker run --rm --network none --entrypoint dbt "$DBT_IMAGE" --version
+  for adapter in postgres snowflake bigquery redshift athena spark trino; do
+    grep -E "^ +- $adapter: " output/commands.log
+  done
+  run_logged docker run --rm --network none --entrypoint dbt "$DBT_IMAGE" --help
+
+  # Exercise the default Pebble entrypoint (`pebble enter`) without --entrypoint.
+  run_logged docker run --rm --network none "$DBT_IMAGE" version
+  run_logged docker run --rm --network none "$DBT_IMAGE" exec dbt --version
+
+  if run_logged docker run --rm --network none --entrypoint dbt "$DBT_IMAGE" invalid-command; then
+    echo "An invalid dbt command unexpectedly succeeded." >&2
+    exit 1
+  else
+    test "$?" -eq 2
+  fi
+  grep -F "No such command 'invalid-command'" output/commands.log
+  touch output/passed
+
+debug: |
+  if [ -f output/commands.log ]; then cat output/commands.log; fi
+
+restore: |
+  python3 "$PROJECT_PATH/spread/lib/report.py" "$SPREAD_TASK" output
+  rm -rf output

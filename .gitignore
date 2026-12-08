@@ -1,8 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+
 # rock
 *.rock
 
 # OS Files
-.DS_store
+.DS_Store
 
 # Spread
 .craft-spread*/
@@ -13,3 +17,9 @@
 .vscode/
 .idea/
 
+# Workflow local artifacts
+.constraints-venv/
+vulnerability-reports/
+
+# Spread task output
+spread/**/output/

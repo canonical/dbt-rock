@@ -1,0 +1,14 @@
+spark_shop:
+  target: dev
+  outputs:
+    dev:
+      type: spark
+      method: thrift
+      host: "{{ env_var('DBT_SPARK_HOST', 'spark') }}"
+      port: "{{ env_var('DBT_SPARK_PORT', '10000') | as_number }}"
+      user: dbt
+      schema: analytics
+      threads: 2
+      poll_interval: 1
+      connect_timeout: 10
+      connect_retries: 0

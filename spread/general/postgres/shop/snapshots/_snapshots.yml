@@ -1,0 +1,9 @@
+version: 2
+
+snapshots:
+  - name: customers_snapshot
+    relation: source('raw', 'customers')
+    config:
+      unique_key: id
+      strategy: timestamp
+      updated_at: created_at

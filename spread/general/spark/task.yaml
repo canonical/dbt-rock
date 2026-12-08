@@ -1,0 +1,146 @@
+summary: run a mounted dbt-spark project (seed, view/table/incremental models, test, docs) against Apache Spark Thrift Server
+
+environment:
+  NETWORK: dbt-spark-test
+  SPARK_CONTAINER: dbt-test-spark
+  SPARK_IMAGE: apache/spark:3.5.7
+
+prepare: |
+  mkdir -p output
+  chmod 777 output
+  mkdir -p output/project
+  cp -a "$PROJECT_PATH/spread/shop/." output/project/
+  cp -a shop/. output/project/
+  docker network create "$NETWORK"
+
+  docker run -d --name "$SPARK_CONTAINER" \
+    --network "$NETWORK" --network-alias spark \
+    "$SPARK_IMAGE" \
+    /opt/spark/bin/spark-submit \
+      --class org.apache.spark.sql.hive.thriftserver.HiveThriftServer2 \
+      --name "Thrift JDBC/ODBC Server" \
+      --master 'local[2]' \
+      --driver-memory 1g \
+      --conf spark.ui.enabled=false \
+      --conf spark.sql.shuffle.partitions=2 \
+      --conf spark.sql.warehouse.dir=/tmp/spark-warehouse \
+      --conf 'spark.hadoop.javax.jdo.option.ConnectionURL=jdbc:derby:;databaseName=/tmp/metastore_db;create=true' \
+      --conf spark.driver.extraJavaOptions=-Dderby.system.home=/tmp
+
+  for _ in $(seq 90); do
+    if docker logs "$SPARK_CONTAINER" 2>&1 | grep -q "Starting ThriftBinaryCLIService on port"; then
+      break
+    fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$SPARK_CONTAINER")" != true ]; then
+      break
+    fi
+    sleep 2
+  done
+  docker logs "$SPARK_CONTAINER" 2>&1 | grep "Starting ThriftBinaryCLIService on port"
+
+  docker run --rm --network "$NETWORK" \
+    -v "$PWD/query.py":/query.py:ro \
+    -v "$PWD/init/01-raw-data.sql":/init.sql:ro \
+    --entrypoint python3 "$DBT_IMAGE" /query.py file /init.sql
+
+execute: |
+  set -euo pipefail
+  . "$PROJECT_PATH/spread/lib/logging.sh"
+
+  dbt() {
+    docker run --rm --network "$NETWORK" \
+      -v "$PWD/output/project":/project:ro \
+      -v "$PWD/output":/output \
+      -w /project \
+      -e DBT_PROFILES_DIR=/project \
+      -e DBT_TARGET_PATH=/output/target \
+      -e DBT_LOG_PATH=/output/logs \
+      -e DBT_SPARK_PORT="${DBT_TEST_SPARK_PORT:-10000}" \
+      --entrypoint dbt "$DBT_IMAGE" --warn-error --no-use-colors --no-partial-parse "$@"
+  }
+  spark_py() {
+    docker run --rm --network "$NETWORK" \
+      -v "$PWD/query.py":/query.py:ro \
+      -v "$PWD/init/01-raw-data.sql":/init.sql:ro \
+      --entrypoint python3 "$DBT_IMAGE" /query.py "$@"
+  }
+  verify() {
+    run_logged python3 "$PROJECT_PATH/spread/lib/verify_dbt.py" spark spark_shop "$@"
+  }
+
+  run_logged dbt debug
+  grep -E "git \[OK found\]" output/commands.log
+  run_logged dbt seed
+  verify seed seed
+  run_logged dbt run
+  verify run model
+  run_logged dbt test
+  verify test test
+  run_logged dbt docs generate
+  verify docs
+
+  if DBT_TEST_SPARK_PORT=10001 run_logged dbt debug --connection; then
+    echo "dbt unexpectedly connected to a closed Spark Thrift port." >&2
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+  grep -E "TTransportException|Could not connect" output/commands.log
+
+  spark_py csv "SELECT customer_id, customer_name, email, total_orders, completed_orders, lifetime_value, first_order_date, last_order_date FROM analytics.customer_orders ORDER BY customer_id" \
+    > output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
+  test "$(spark_py scalar "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
+
+  # Re-running dbt build must keep the incremental ledger idempotent (still 3 rows).
+  run_logged dbt build
+  verify build seed model test
+  test "$(spark_py scalar "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
+  spark_py csv "SELECT customer_id, customer_name, email, total_orders, completed_orders, lifetime_value, first_order_date, last_order_date FROM analytics.customer_orders ORDER BY customer_id" \
+    > output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
+
+  # An invalid order status must fail the relationship data test on Spark.
+  run_logged spark_py exec "INSERT INTO raw.orders VALUES (7, 3, '2024-04-01', 'unknown', 500)"
+  if run_logged dbt test --select stg_orders; then
+    echo "dbt-spark tests unexpectedly accepted an invalid order status." >&2
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+  verify negative-data test
+  run_logged spark_py file /init.sql
+
+  # Appending a new completed order must incrementally add 1 ledger row and update the mart.
+  run_logged spark_py exec "INSERT INTO raw.orders VALUES (7, 4, '2024-04-04', 'completed', 2500)"
+  run_logged dbt build
+  verify updated-build seed model test
+  test "$(spark_py scalar "SELECT count(*) FROM analytics.completed_order_ledger")" = "4"
+  test "$(spark_py scalar "SELECT cast(lifetime_value as decimal(16, 2)), total_orders FROM analytics.customer_orders WHERE customer_id = 4")" = "25.00,1"
+
+  # Resetting raw data and running --full-refresh must rebuild the incremental table cleanly.
+  run_logged spark_py file /init.sql
+  run_logged dbt build --full-refresh
+  verify full-refresh seed model test
+  test "$(spark_py scalar "SELECT count(*) FROM analytics.completed_order_ledger")" = "3"
+  spark_py csv "SELECT customer_id, customer_name, email, total_orders, completed_orders, lifetime_value, first_order_date, last_order_date FROM analytics.customer_orders ORDER BY customer_id" \
+    > output/customer_orders.csv
+  run_logged diff -u "$PROJECT_PATH/spread/shop/customer_orders.csv" output/customer_orders.csv
+  touch output/passed
+
+debug: |
+  if ! docker logs "$SPARK_CONTAINER" | tail -n 200; then echo "Spark container logs unavailable."; fi
+  if [ -f output/commands.log ]; then cat output/commands.log; fi
+  if [ -f output/logs/dbt.log ]; then tail -n 200 output/logs/dbt.log; fi
+
+restore: |
+  mkdir -p output
+  if docker container inspect "$SPARK_CONTAINER" >/dev/null 2>&1; then
+    docker logs "$SPARK_CONTAINER" > output/spark.log 2>&1
+    docker rm --force "$SPARK_CONTAINER"
+  fi
+  python3 "$PROJECT_PATH/spread/lib/report.py" "$SPREAD_TASK" output
+  if docker network inspect "$NETWORK" >/dev/null 2>&1; then
+    docker network rm "$NETWORK"
+  fi
+  rm -rf output
